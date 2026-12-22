@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.13.5,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 [project]
@@ -37,6 +37,10 @@ dev = [
     "pytest-cov",
     "ruff",
 ]
+
+[tool.uv]
+# The one place the uv version is set: setup-uv reads it in CI, and Renovate bumps it.
+required-version = "==0.14.0"
 
 [tool.uv.build-backend]
 module-name = "balance_the_loan_books"

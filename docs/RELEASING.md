@@ -1,8 +1,8 @@
 # Releasing
 
 Releases are cut from a git tag. Pushing a tag `vX.Y.Z` triggers
-`.github/workflows/release.yml`, which verifies the tag, runs the tests, builds the
-package, and creates a GitHub Release. Optionally it then publishes the same files to PyPI.
+`.github/workflows/release.yml`, which verifies the tag, runs all of CI on the tagged commit,
+builds the package, and creates a GitHub Release. Optionally it then publishes the same files to PyPI.
 
 ## Versioning policy (SemVer)
 
@@ -50,21 +50,29 @@ are marked as pre-releases on GitHub.
    git tag -a vX.Y.Z -m "Release vX.Y.Z"
    git push origin vX.Y.Z
    ```
-5. Watch the Release workflow (Actions tab, or `gh run watch`). It fails early if the tag is
-   not semver or does not equal `v` plus the project version.
+5. Watch the Release workflow (Actions tab, or `gh run watch`). It fails before
+   building anything if the tag is not semver, does not equal `v` plus the project version, or
+   points at a commit that is not on `main`.
 
 The workflow can also be run manually (Actions, Release, Run workflow) with the name of an
 existing tag.
 
 ## What the workflow does
 
-1. Checks out the tag and installs locked dependencies; Python comes from `.python-version`.
-2. Fails if the tag is not `vMAJOR.MINOR.PATCH[aN|bN|rcN]` or differs from `v` + `uv version --short`.
-3. Runs the test suite, then `uv build` (sdist and wheel).
-4. Uploads `dist/` as a workflow artifact and creates a GitHub Release with generated notes and
-   the dist files attached.
-5. If the repository variable `PUBLISH_TO_PYPI` is `true`: the `publish-pypi` job downloads that
-   same artifact and runs `uv publish --trusted-publishing always`. Nothing is rebuilt.
+1. `check-tag` fails unless the tag is `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, equals `v` +
+   `uv version --short`, and points at a commit on `main`.
+2. `verify` runs `ci.yml` on that commit: lint, format, type check, tests on Linux, macOS and
+   Windows, and the wheel smoke test.
+3. `build` runs `uv build` (sdist and wheel), smoke-tests the wheel with
+   `.github/scripts/check-wheel.sh` and uploads `dist/` as a workflow artifact.
+4. `github-release` creates a GitHub Release with generated notes and those files attached. It
+   is the only job that can write to the repository.
+5. If the repository variable `PUBLISH_TO_PYPI` is `true`, `publish-pypi` downloads the same
+   artifact and runs `uv publish --trusted-publishing always`. Nothing is rebuilt.
+
+The uv version is set only by `required-version` in `pyproject.toml`; Renovate updates it.
+Local `uv` commands need that version too (`uv self update X.Y.Z`, or for a package-manager
+install, `uvx uv@X.Y.Z <command>`).
 
 ## Publishing to PyPI (one-time setup)
 
