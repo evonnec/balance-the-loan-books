@@ -7,8 +7,8 @@ fixed the test XPASSes, strict mode fails the suite, and the marker is removed. 
 GitHub issue the behaviour belongs to. Tests that already pass (current behaviour that the fix
 must keep) are ordinary tests, not xfails.
 
-Test inputs derive from ``data/small/input``; replaced lines are always line 2 (the first data
-row), so expected messages name ``line 2``.
+Test inputs derive from ``data/small/input``; unless a test says otherwise, the replaced
+line is line 2 (the first data row), so expected messages name ``line 2``.
 """
 
 import contextlib

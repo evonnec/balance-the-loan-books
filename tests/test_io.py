@@ -186,6 +186,27 @@ class TestIterLoans:
             next(stream)
 
     @pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
+    @pytest.mark.parametrize(
+        ("opens", "closes", "note_first"),
+        [(2, 3, False), (1, 2, False), (2, 3, True), (2, 4, False)],
+        ids=["adjacent_rows", "header_and_first_row", "first_column", "far_apart"],
+    )
+    def test_quotes_pairing_across_lines_never_lose_rows(
+        self, tmp_path: Path, opens: int, closes: int, note_first: bool, newline: bytes
+    ) -> None:
+        notes = [b"note", b"x", b"x", b"x"]
+        notes[opens - 1] = b'"' + notes[opens - 1]
+        notes[closes - 1] += b'"'
+        rows = [b"id,interest_rate,amount,default_likelihood,state"]
+        rows += [b"%d,0.1,10,0,MO" % i for i in (1, 2, 3)]
+        pairs = zip(notes, rows, strict=True)
+        lines = [b",".join((n, r) if note_first else (r, n)) for n, r in pairs]
+        path = tmp_path / "l.csv"
+        path.write_bytes(newline.join([*lines, b""]))
+        with pytest.raises(InputError, match=rf"line {opens}: quoted field is not closed"):
+            list(iter_loans(path))
+
+    @pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
     def test_blank_lines_and_single_line_quotes_are_accepted(
         self, tmp_path: Path, newline: bytes
     ) -> None:
