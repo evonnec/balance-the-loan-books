@@ -1,8 +1,9 @@
 """CSV reading and writing. Columns are always looked up by header name, never by position."""
 
 import os
+import re
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -11,6 +12,7 @@ lazy import csv
 
 from balance_the_loan_books.models import (
     Bank,
+    BankId,
     Cents,
     CovenantRow,
     Facility,
@@ -24,8 +26,25 @@ class InputError(ValueError):
     """An input file is missing, lacks a column, or contains an unparseable value."""
 
 
+MAX_AMOUNT_CENTS = 10**15
+"""Amounts and capacities must be below this many cents."""
+MAX_RATE = 10**6
+"""The highest accepted interest rate, as a fraction (``1`` is 100%)."""
+MAX_DECIMAL_PLACES = 30
+"""The most decimal places a rate or likelihood may have.
+
+With the two limits above, this keeps yield arithmetic exact (see ``yields.PRECISION``).
+"""
+
+_INTEGER = re.compile(r"[+-]?[0-9]+")
+_STATE = re.compile(r"[A-Za-z]{2}")
+
+
 def _parse_decimal(text: str) -> Decimal:
     try:
+        # Decimal() itself would also take underscores and non-ASCII digits.
+        if not text.isascii() or "_" in text:
+            raise InvalidOperation
         value = Decimal(text.strip())
     except InvalidOperation:
         raise ValueError(f"not a number: {text!r}") from None
@@ -34,16 +53,46 @@ def _parse_decimal(text: str) -> Decimal:
     return value
 
 
-def _parse_cents(text: str) -> Cents:
+def _parse_cents(text: str, *, allow_zero: bool) -> Cents:
     value = _parse_decimal(text)
+    # Range first: converting a value such as 1e999999999 to int would never finish.
+    if value < 0 or (value == 0 and not allow_zero):
+        rule = "must not be negative" if allow_zero else "must be positive"
+        raise ValueError(f"amount {rule}: {text!r}")
+    if value >= MAX_AMOUNT_CENTS:
+        raise ValueError(f"amount must be below {MAX_AMOUNT_CENTS} cents: {text!r}")
     if value != value.to_integral_value():
         raise ValueError(f"amount is not a whole number of cents: {text!r}")
     return int(value)
 
 
+def _parse_bounded(text: str, name: str, maximum: int) -> Decimal:
+    value = _parse_decimal(text)
+    if not 0 <= value <= maximum:
+        raise ValueError(f"{name} must be between 0 and {maximum}: {text!r}")
+    if -int(value.as_tuple().exponent) > MAX_DECIMAL_PLACES:
+        raise ValueError(f"{name} has more than {MAX_DECIMAL_PLACES} decimal places: {text!r}")
+    return value
+
+
+def _parse_rate(text: str) -> Decimal:
+    return _parse_bounded(text, "interest_rate", MAX_RATE)
+
+
+def _parse_state(text: str) -> str:
+    # Matched before upper-casing: upper() turns some non-ASCII letters into ASCII ones.
+    state = text.strip()
+    if not _STATE.fullmatch(state):
+        raise ValueError(f"state must be two letters A-Z: {text!r}")
+    return state.upper()
+
+
 def _parse_int(text: str) -> int:
+    stripped = text.strip()
     try:
-        return int(text.strip())
+        if not text.isascii() or not _INTEGER.fullmatch(stripped):
+            raise ValueError
+        return int(stripped)  # raises ValueError past the interpreter's digit limit
     except ValueError:
         raise ValueError(f"not an integer: {text!r}") from None
 
@@ -130,13 +179,16 @@ def _records[R](
 
 
 def read_banks(path: Path) -> list[Bank]:
-    return list(
-        _records(
-            path,
-            ("id", "name"),
-            lambda r: Bank(id=_parse_int(r["id"]), name=r["name"]),
-        )
-    )
+    seen: set[BankId] = set()
+
+    def build(r: dict[str, str]) -> Bank:
+        bank = Bank(id=_parse_int(r["id"]), name=r["name"])
+        if bank.id in seen:
+            raise ValueError(f"duplicate bank id: {bank.id}")
+        seen.add(bank.id)
+        return bank
+
+    return list(_records(path, ("id", "name"), build))
 
 
 def read_facilities(path: Path) -> list[Facility]:
@@ -147,25 +199,44 @@ def read_facilities(path: Path) -> list[Facility]:
             lambda r: Facility(
                 id=_parse_int(r["id"]),
                 bank_id=_parse_int(r["bank_id"]),
-                interest_rate=_parse_decimal(r["interest_rate"]),
-                amount=_parse_cents(r["amount"]),
+                interest_rate=_parse_rate(r["interest_rate"]),
+                amount=_parse_cents(r["amount"], allow_zero=True),
             ),
         )
     )
 
 
-def read_covenants(path: Path) -> list[CovenantRow]:
-    return list(
-        _records(
-            path,
-            ("bank_id", "facility_id", "max_default_likelihood", "banned_state"),
-            lambda r: CovenantRow(
-                bank_id=_parse_int(r["bank_id"]),
-                facility_id=_optional(r["facility_id"], _parse_int),
-                max_default_likelihood=_optional(r["max_default_likelihood"], _parse_decimal),
-                banned_state=_optional(r["banned_state"], str.strip),
+def read_covenants(
+    path: Path, facility_banks: Mapping[FacilityId, BankId] | None = None
+) -> list[CovenantRow]:
+    """Read ``covenants.csv``; every row must carry at least one restriction.
+
+    With ``facility_banks`` (facility id to bank id), a row naming one of those facilities must
+    also name its bank.
+    """
+
+    def build(r: dict[str, str]) -> CovenantRow:
+        row = CovenantRow(
+            bank_id=_parse_int(r["bank_id"]),
+            facility_id=_optional(r["facility_id"], _parse_int),
+            max_default_likelihood=_optional(
+                r["max_default_likelihood"],
+                lambda text: _parse_bounded(text, "max_default_likelihood", 1),
             ),
+            banned_state=_optional(r["banned_state"], _parse_state),
         )
+        if row.max_default_likelihood is None and row.banned_state is None:
+            raise ValueError("covenant has neither max_default_likelihood nor banned_state")
+        if facility_banks is not None and row.facility_id is not None:
+            owner = facility_banks.get(row.facility_id)
+            if owner is not None and owner != row.bank_id:
+                raise ValueError(
+                    f"facility {row.facility_id} belongs to bank {owner}, not bank {row.bank_id}"
+                )
+        return row
+
+    return list(
+        _records(path, ("bank_id", "facility_id", "max_default_likelihood", "banned_state"), build)
     )
 
 
@@ -176,10 +247,10 @@ def iter_loans(path: Path) -> Iterator[Loan]:
         ("id", "interest_rate", "amount", "default_likelihood", "state"),
         lambda r: Loan(
             id=_parse_int(r["id"]),
-            interest_rate=_parse_decimal(r["interest_rate"]),
-            amount=_parse_cents(r["amount"]),
-            default_likelihood=_parse_decimal(r["default_likelihood"]),
-            state=r["state"].strip(),
+            interest_rate=_parse_rate(r["interest_rate"]),
+            amount=_parse_cents(r["amount"], allow_zero=False),
+            default_likelihood=_parse_bounded(r["default_likelihood"], "default_likelihood", 1),
+            state=_parse_state(r["state"]),
         ),
     )
 

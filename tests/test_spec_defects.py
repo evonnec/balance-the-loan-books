@@ -286,7 +286,6 @@ def _dataset(
     )
 
 
-@defect(2, "a non-positive loan amount is rejected with its line number")
 @pytest.mark.parametrize("amount", [-50, 0])
 def test_non_positive_loan_amount_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], amount: int
@@ -295,7 +294,6 @@ def test_non_positive_loan_amount_is_rejected(
     assert_rejected(input_dir, capsys, "loans.csv")
 
 
-@defect(2, "a negative facility capacity is rejected with its line number")
 def test_negative_facility_capacity_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -303,7 +301,6 @@ def test_negative_facility_capacity_is_rejected(
     assert_rejected(input_dir, capsys, "facilities.csv")
 
 
-@defect(2, "default_likelihood outside [0, 1] is rejected")
 @pytest.mark.parametrize("value", ["1.2", "-0.3"])
 def test_loan_default_likelihood_out_of_range_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
@@ -312,7 +309,6 @@ def test_loan_default_likelihood_out_of_range_is_rejected(
     assert_rejected(input_dir, capsys, "loans.csv")
 
 
-@defect(2, "max_default_likelihood outside [0, 1] is rejected")
 @pytest.mark.parametrize("value", ["1.5", "-0.1"])
 def test_covenant_max_default_likelihood_out_of_range_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
@@ -321,7 +317,6 @@ def test_covenant_max_default_likelihood_out_of_range_is_rejected(
     assert_rejected(input_dir, capsys, "covenants.csv")
 
 
-@defect(2, "negative interest rates are rejected (loan and facility)")
 @pytest.mark.parametrize("which", ["loan", "facility"])
 def test_negative_interest_rate_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], which: str
@@ -334,7 +329,6 @@ def test_negative_interest_rate_is_rejected(
         assert_rejected(input_dir, capsys, "facilities.csv")
 
 
-@defect(2, "a covenant row with neither restriction is a silent no-op and is rejected")
 def test_covenant_row_without_any_restriction_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -342,7 +336,6 @@ def test_covenant_row_without_any_restriction_is_rejected(
     assert_rejected(input_dir, capsys, "covenants.csv")
 
 
-@defect(2, "a facility-level covenant row whose bank_id is not the facility's bank is rejected")
 def test_covenant_bank_must_match_the_facility_bank(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -354,7 +347,6 @@ def test_covenant_bank_must_match_the_facility_bank(
     assert_rejected(input_dir, capsys, "covenants.csv")
 
 
-@defect(2, "duplicate bank ids are rejected")
 def test_duplicate_bank_ids_are_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -362,7 +354,6 @@ def test_duplicate_bank_ids_are_rejected(
     assert_rejected(input_dir, capsys, "banks.csv", line=None)
 
 
-@defect(2, "a malformed state code (not two letters) is rejected")
 @pytest.mark.parametrize("state", ["", "V", "VTX", "V1"])
 def test_malformed_loan_state_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
@@ -371,7 +362,6 @@ def test_malformed_loan_state_is_rejected(
     assert_rejected(input_dir, capsys, "loans.csv")
 
 
-@defect(2, "a malformed banned_state in covenants.csv is rejected")
 @pytest.mark.parametrize("state", ["V", "VTX", "V1"])
 def test_malformed_banned_state_is_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], state: str
@@ -397,17 +387,14 @@ def _assignment_of_vt_loan(tmp_path: Path, loan_state: str, banned: str) -> str 
     return read_text(out / "assignments.csv").splitlines()[1].split(",")[1]
 
 
-@defect(2, "a lowercase loan state is normalised (or rejected), never funded past a ban")
 def test_lowercase_loan_state_cannot_bypass_a_banned_state(tmp_path: Path) -> None:
     assert _assignment_of_vt_loan(tmp_path, "vt", "VT") in (None, "2")
 
 
-@defect(2, "a lowercase banned_state still bans the upper-case loan state")
 def test_lowercase_banned_state_still_bans(tmp_path: Path) -> None:
     assert _assignment_of_vt_loan(tmp_path, "VT", "vt") in (None, "2")
 
 
-@defect(2, "Allocator keeps capacity non-negative even if handed a negative-amount loan")
 def test_allocator_never_exceeds_capacity_after_a_negative_loan() -> None:
     allocator = Allocator([make_facility(id=1, amount=100)], [])
     # Rejecting the negative loan is acceptable; accepting it and growing capacity is not.
@@ -470,7 +457,11 @@ def test_duplicate_header_names_are_rejected(
     lines = rows_of(input_dir, name)
     first = lines[0].split(b",")[-1]  # a column the run does not otherwise depend on
     # Same width in every row, so only the duplicate name (not a ragged row) can be the problem.
-    lines = [lines[0] + b"," + first, *(line + b",1" for line in lines[1:] if line)]
+    # The repeated column copies each row's own value, so it cannot trip a value rule either.
+    lines = [
+        lines[0] + b"," + first,
+        *(line + b"," + line.split(b",")[-1] for line in lines[1:] if line),
+    ]
     (input_dir / name).write_bytes(b"\n".join(lines) + b"\n")
     assert_rejected(input_dir, capsys, name, line=None)
 

@@ -97,7 +97,7 @@ def load(input_dir: Path) -> Data:
             max_dl=_frac(r["max_default_likelihood"])
             if r["max_default_likelihood"].strip()
             else None,
-            banned=r["banned_state"].strip() or None,
+            banned=r["banned_state"].strip().upper() or None,
         )
         for r in _table(input_dir / "covenants.csv")
     ]
@@ -107,7 +107,7 @@ def load(input_dir: Path) -> Data:
             rate=_frac(r["interest_rate"]),
             amount=_whole(r["amount"]),
             dl=_frac(r["default_likelihood"]),
-            state=r["state"].strip(),
+            state=r["state"].strip().upper(),
         )
         for r in _table(input_dir / "loans.csv")
     ]

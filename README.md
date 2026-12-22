@@ -76,7 +76,7 @@ Give either `dataset_dir` or both `--input-dir` and `--output-dir`. A one-line s
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | Bad input (missing file or column, unparseable value, dangling reference) or an I/O error. The message on stderr starts with `error:` and, for row problems, names `path, line N`. |
+| 1 | Bad input (missing file or column, unparseable or out-of-range value, duplicate bank or facility id, dangling or mismatched reference) or an I/O error. The message on stderr starts with `error:` and, for row problems, names `path, line N`. |
 | 2 | Usage error (argparse). |
 
 ## Input and output formats
@@ -86,14 +86,28 @@ columns are ignored. The orders below are those of the bundled files.
 
 | File | Columns | Notes |
 | --- | --- | --- |
-| `input/banks.csv` | `id,name` | |
-| `input/facilities.csv` | `amount,interest_rate,id,bank_id` | `amount` is capacity in cents; `61104.0` is accepted, `61104.5` is rejected. |
-| `input/covenants.csv` | `facility_id,max_default_likelihood,bank_id,banned_state` | `facility_id`, `max_default_likelihood` and `banned_state` may be blank. |
-| `input/loans.csv` | `interest_rate,amount,id,default_likelihood,state` | `amount` in whole cents. |
+| `input/banks.csv` | `id,name` | `id` is unique. |
+| `input/facilities.csv` | `amount,interest_rate,id,bank_id` | `amount` is capacity in cents, 0 or more; `61104.0` is accepted, `61104.5` is rejected. `id` is unique. |
+| `input/covenants.csv` | `facility_id,max_default_likelihood,bank_id,banned_state` | `facility_id` may be blank, and so may one of `max_default_likelihood` and `banned_state`. A `facility_id` must belong to the row's `bank_id`. |
+| `input/loans.csv` | `interest_rate,amount,id,default_likelihood,state` | `amount` in whole cents, above 0. `id` uniqueness is the caller's job (see below). |
 | `output/assignments.csv` | `loan_id,facility_id` | One row per loan, in input order; `facility_id` is empty when unfunded. |
 | `output/yields.csv` | `facility_id,expected_yield` | One row per facility, sorted by id, including those that funded nothing (`0`). Whole cents. |
 
 Output uses `\n` line endings on every platform.
+
+### Value rules
+
+| Value | Accepted |
+| --- | --- |
+| ids | Integers in ASCII digits, with an optional sign and leading zeros (`0001` is id 1). No underscores. |
+| amounts | Below 10^15 cents. |
+| `interest_rate` | A fraction from 0 to 1000000 (`1` is 100%). |
+| `default_likelihood`, `max_default_likelihood` | 0 to 1 inclusive. |
+| amounts, rates, likelihoods | ASCII, no underscores; scientific notation is accepted. Rates and likelihoods have at most 30 decimal places. |
+| `state`, `banned_state` | Two letters `A`-`Z` in either case, upper-cased after trimming whitespace. The list of real postal codes is not checked. |
+
+The limits are far above real values; they keep every sum exact and stop absurd exponents from
+hanging or crashing a run.
 
 ## Behaviour decisions
 
@@ -106,12 +120,14 @@ The problem statement leaves these open; each is covered by a test.
 | The maximum default likelihood is inclusive (`<=`). | "At most" reads as inclusive, and the worked example needs it (loan 3 sits exactly on facility 1's 0.06). |
 | A covenant row with a blank `facility_id` binds the whole bank. | That is what the blank means. |
 | A row with both a likelihood and a state is two covenants. | Both restrictions must hold. |
-| All money math is `Decimal` (exact within the default 28-significant-digit context, ample for cent amounts); rounding is `ROUND_HALF_UP` to whole cents, once per facility on the exact sum. | No binary-float error; rounding per loan would accumulate error. Halves round away from zero, so `-0.5` becomes `-1`. |
+| All money math is `Decimal` in the package's own 100-digit context, exact for any accepted input whatever the caller's `decimal` context; rounding is `ROUND_HALF_UP` to whole cents, once per facility on the exact sum. | No binary-float error; rounding per loan would accumulate error. Halves round away from zero, so `-0.5` becomes `-1`. |
 | `yields.csv` lists every facility, sorted by id, including id `0` and unused facilities. | A complete, stable report. |
 | Unfunded loans appear in `assignments.csv` with an empty `facility_id`. | Every input loan has exactly one output row. |
 | Each output file is written atomically (hidden temp file, then rename). | A failure never leaves a truncated file. The two files are replaced one after the other, so a failure while writing `yields.csv` can leave a new `assignments.csv` next to an old `yields.csv`. |
-| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, and non-finite numbers (`NaN`, `sNaN`, `Infinity`). | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. Range and consistency checks are tracked separately. |
-| State matching is case-sensitive and exact (after trimming whitespace). | Postal codes are expected in upper case on both sides; covered by a test that documents it. |
+| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
+| The CSV readers trim and upper-case state codes on both sides and reject anything but two ASCII letters. Objects built in code are compared exactly. | A lower-case `vt` must not slip past a ban on `VT`. |
+| A non-positive loan amount is rejected, by the reader and by `Allocator.assign` (`ValueError`). | A negative amount would add capacity to a facility. |
+| Duplicate loan ids are not detected; keeping them unique is the caller's responsibility. A repeated id is processed as a separate loan and gets its own output row. | Detecting them needs a set of seen ids, O(N) memory, and loans are streamed. |
 
 ## Design
 
@@ -165,7 +181,8 @@ allocator = Allocator(facilities, covenant_rows, builders=(*DEFAULT_BUILDERS, bu
 # or: run(input_dir, output_dir, builders=(*DEFAULT_BUILDERS, build_min_amount))
 ```
 
-A new CSV column also needs a field on `CovenantRow` and a parse step in `io.read_covenants`.
+A new CSV column also needs a field on `CovenantRow`, a parse step in `io.read_covenants`, and a
+place in that function's check that every row carries a restriction.
 `tests/test_covenants.py` shows a custom covenant being honoured by one allocator while another
 in the same process uses the defaults.
 

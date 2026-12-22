@@ -69,10 +69,9 @@ class TestReadCovenants:
         path = write_csv(
             tmp_path / "c.csv",
             self.HEADER,
-            [("", "", 1, ""), (3, "0.09", 1, " MT "), ("", "", 2, "VT")],
+            [(3, "0.09", 1, " mt "), ("", "", 2, "VT")],
         )
         assert read_covenants(path) == [
-            CovenantRow(bank_id=1),
             CovenantRow(
                 bank_id=1, facility_id=3, max_default_likelihood=Decimal("0.09"), banned_state="MT"
             ),

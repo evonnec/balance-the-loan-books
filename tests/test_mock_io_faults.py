@@ -249,8 +249,8 @@ def test_loans_file_deleted_after_setup_is_a_clean_input_error(
     other = _second_input(tmp_path / "ds" / "input", tmp_path)
     real = read_covenants
 
-    def read_then_delete(path: Path) -> Any:
-        rows = real(path)
+    def read_then_delete(path: Path, *args: Any) -> Any:
+        rows = real(path, *args)
         (other / "loans.csv").unlink()
         return rows
 

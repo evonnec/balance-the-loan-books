@@ -48,9 +48,8 @@ class TestBannedState:
     def test_other_state_is_allowed(self) -> None:
         assert self.covenant.allows(make_loan(state="MO"))
 
-    def test_state_match_is_case_sensitive(self) -> None:
-        # Documents current behaviour: "mt" is not "MT". Inputs are expected to use the
-        # upper-case two-letter postal code on both sides.
+    def test_covenant_compares_exactly_and_leaves_normalisation_to_the_readers(self) -> None:
+        # The CSV readers upper-case both sides; objects built directly are compared as given.
         assert self.covenant.allows(make_loan(state="mt"))
         assert not BannedState("mt").allows(make_loan(state="mt"))
 
