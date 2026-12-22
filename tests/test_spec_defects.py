@@ -414,7 +414,6 @@ def _assert_small_reference(input_dir: Path, capsys: pytest.CaptureFixture[str])
         assert read_text(output / name) == read_text(DATA / "small" / "output" / name)
 
 
-@defect(3, "a UTF-8 BOM at the start of an input file is accepted")
 @pytest.mark.parametrize("name", FILES)
 def test_bom_prefixed_file_is_read_correctly(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
@@ -425,7 +424,6 @@ def test_bom_prefixed_file_is_read_correctly(
     _assert_small_reference(input_dir, capsys)
 
 
-@defect(3, "spaces around header names are ignored")
 @pytest.mark.parametrize("name", FILES)
 def test_padded_header_names_are_read_correctly(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
@@ -436,7 +434,6 @@ def test_padded_header_names_are_read_correctly(
     _assert_small_reference(input_dir, capsys)
 
 
-@defect(3, "the missing-column error lists the header that was actually found")
 def test_missing_column_error_shows_the_header_found(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -448,7 +445,6 @@ def test_missing_column_error_shows_the_header_found(
     assert "id;name" in err
 
 
-@defect(3, "duplicate header names are an InputError")
 @pytest.mark.parametrize("name", ["banks.csv", "loans.csv"])
 def test_duplicate_header_names_are_rejected(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
@@ -464,6 +460,88 @@ def test_duplicate_header_names_are_rejected(
     ]
     (input_dir / name).write_bytes(b"\n".join(lines) + b"\n")
     assert_rejected(input_dir, capsys, name, line=None)
+
+
+BOM = b"\xef\xbb\xbf"
+
+
+def test_bom_before_a_quoted_first_header_is_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    for name in FILES:
+        first, *rest = rows_of(input_dir, name)[0].split(b",")
+        replace_line(input_dir / name, 1, BOM + b",".join([b'"' + first + b'"', *rest]))
+    _assert_small_reference(input_dir, capsys)
+
+
+@pytest.mark.parametrize("line", [1, 2, 3])
+def test_non_utf8_byte_in_a_bom_file_reports_its_physical_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], line: int
+) -> None:
+    input_dir = small_input(tmp_path)
+    path = input_dir / "banks.csv"
+    replace_line(path, line, rows_of(input_dir, "banks.csv")[line - 1] + b"\xe9")
+    path.write_bytes(BOM + path.read_bytes())
+    assert_rejected(input_dir, capsys, "banks.csv", line=line)
+
+
+def test_repeated_amount_column_is_rejected_instead_of_changing_yields(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Keeping either copy would silently pick one of two different amounts.
+    input_dir = small_input(tmp_path)
+    header, *rows = rows_of(input_dir, "loans.csv")
+    lines = [header + b",amount", *(row + b",1" for row in rows if row)]
+    (input_dir / "loans.csv").write_bytes(b"\n".join(lines) + b"\n")
+    assert_rejected(input_dir, capsys, "loans.csv", line=1)
+    assert not (input_dir.parent / "output" / "assignments.csv").exists()
+
+
+def test_header_names_that_differ_only_in_padding_are_duplicates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    (input_dir / "banks.csv").write_bytes(b"id,name, name \n1,A,B\n2,C,D\n")
+    assert_rejected(input_dir, capsys, "banks.csv", line=1)
+
+
+def test_trailing_empty_header_cells_are_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    for name in FILES:
+        header, *rows = rows_of(input_dir, name)
+        lines = [header + b",, ", *(row + b",," for row in rows if row)]
+        (input_dir / name).write_bytes(b"\n".join(lines) + b"\n")
+    _assert_small_reference(input_dir, capsys)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [b'id, "name"', b'id,name, "note"', b'id,name, "note,more"', b'"id" ,name'],
+    ids=["required", "extra", "extra_with_comma", "after_quote"],
+)
+def test_space_next_to_a_header_quote_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], header: bytes
+) -> None:
+    input_dir = small_input(tmp_path)
+    (input_dir / "banks.csv").write_bytes(header + b"\n1,A,x\n2,B,y\n")
+    assert_rejected(input_dir, capsys, "banks.csv", line=1)
+
+
+def test_header_found_is_escaped_and_truncated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    header = "id,a\tb\x1b\u2028c," + "x" * 10_000
+    (input_dir / "banks.csv").write_bytes(header.encode() + b"\n")
+    code, err = run_cli(input_dir, capsys)
+    assert code == 1
+    assert len(err.splitlines()) == 1
+    assert r"a\tb\x1b\u2028c" in err
+    assert err.endswith("...\n")
+    assert len(err) < 500
 
 
 # --- #5: paired replacement and umask ---------------------------------------------------------

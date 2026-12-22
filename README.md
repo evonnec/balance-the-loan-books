@@ -76,13 +76,18 @@ Give either `dataset_dir` or both `--input-dir` and `--output-dir`. A one-line s
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | Bad input (missing file or column, unparseable or out-of-range value, duplicate bank or facility id, dangling or mismatched reference) or an I/O error. The message on stderr starts with `error:` and, for row problems, names `path, line N`. |
+| 1 | Bad input (missing file or column, repeated or badly quoted column name, unparseable or out-of-range value, duplicate bank or facility id, dangling or mismatched reference) or an I/O error. The message on stderr starts with `error:` and, for row problems, names `path, line N`. |
 | 2 | Usage error (argparse). |
 
 ## Input and output formats
 
 Columns are looked up by header name, so column order in the files does not matter; extra
 columns are ignored. The orders below are those of the bundled files.
+
+Inputs are UTF-8, with or without a byte order mark (as in Excel's "CSV UTF-8" export).
+Whitespace around header names is ignored. A header name may not repeat, although blank ones
+(from trailing commas) may. A quoted header name may not have spaces between its quotes and
+the commas around it.
 
 | File | Columns | Notes |
 | --- | --- | --- |
@@ -124,7 +129,7 @@ The problem statement leaves these open; each is covered by a test.
 | `yields.csv` lists every facility, sorted by id, including id `0` and unused facilities. | A complete, stable report. |
 | Unfunded loans appear in `assignments.csv` with an empty `facility_id`. | Every input loan has exactly one output row. |
 | Each output file is written atomically (hidden temp file, then rename). | A failure never leaves a truncated file. The two files are replaced one after the other, so a failure while writing `yields.csv` can leave a new `assignments.csv` next to an old `yields.csv`. |
-| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
+| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
 | The CSV readers trim and upper-case state codes on both sides and reject anything but two ASCII letters. Objects built in code are compared exactly. | A lower-case `vt` must not slip past a ban on `VT`. |
 | A non-positive loan amount is rejected, by the reader and by `Allocator.assign` (`ValueError`). | A negative amount would add capacity to a facility. |
 | Duplicate loan ids are not detected; keeping them unique is the caller's responsibility. A repeated id is processed as a separate loan and gets its own output row. | Detecting them needs a set of seen ids, O(N) memory, and loans are streamed. |

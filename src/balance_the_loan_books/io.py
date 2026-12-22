@@ -36,6 +36,9 @@ MAX_DECIMAL_PLACES = 30
 With the two limits above, this keeps yield arithmetic exact (see ``yields.PRECISION``).
 """
 
+_MAX_SHOWN = 200
+"""The most characters of a header quoted back in an error message."""
+
 _INTEGER = re.compile(r"[+-]?[0-9]+")
 _STATE = re.compile(r"[A-Za-z]{2}")
 
@@ -138,23 +141,49 @@ def _records_with_start_line(path: Path, lines: Iterable[str]) -> Iterator[tuple
         raise InputError(f"{path}, line {start}: quoted field is not closed on the same line")
 
 
+def _shown(value: object) -> str:
+    """``repr`` of ``value``: one line with control characters escaped, truncated if very long."""
+    text = repr(value)
+    return text if len(text) <= _MAX_SHOWN else f"{text[:_MAX_SHOWN]}..."
+
+
+def _header_names(path: Path, line: int, fields: list[str], required: tuple[str, ...]) -> list[str]:
+    """Return the header names, stripped, after checking them.
+
+    Blank names (as left by trailing commas) name no column, so they may repeat.
+    """
+    names = [field.strip() for field in fields]
+    seen: set[str] = set()
+    for field, name in zip(fields, names, strict=True):
+        # csv reads a quote after a space literally, so a comma inside it would split the name.
+        if field != field.lstrip() and name.startswith('"'):
+            raise InputError(f"{path}, line {line}: space before a quoted header: {_shown(field)}")
+        if name in seen:
+            raise InputError(f"{path}, line {line}: duplicate column: {_shown(name)}")
+        if name:
+            seen.add(name)
+    missing = [name for name in required if name not in seen]
+    if missing:
+        raise InputError(f"{path}: missing column(s): {', '.join(missing)}; found: {_shown(names)}")
+    return names
+
+
 def _rows(path: Path, required: tuple[str, ...]) -> Iterator[tuple[int, dict[str, str]]]:
     """Yield ``(line_number, row)`` for each data row, checking the header first.
 
-    Rows whose field count differs from the header's, undecodable bytes, oversized fields and
-    bad or unclosed quoting are reported as `InputError` with the offending line.
+    A leading byte order mark is ignored. Rows whose field count differs from the header's,
+    undecodable bytes, oversized fields and bad or unclosed quoting are reported as `InputError`
+    with the offending line.
     """
     try:
-        handle = path.open(newline="", encoding="utf-8")
+        handle = path.open(newline="", encoding="utf-8-sig")
     except FileNotFoundError:
         raise InputError(f"missing input file: {path}") from None
     with handle:
         records = _records_with_start_line(path, handle)
         try:
-            _, header = next(records, (1, []))
-            missing = [name for name in required if name not in header]
-            if missing:
-                raise InputError(f"{path}: missing column(s): {', '.join(missing)}")
+            header_line, header_fields = next(records, (1, []))
+            header = _header_names(path, header_line, header_fields, required)
             width = len(header)
             for line, fields in records:
                 if not fields:
