@@ -10,9 +10,10 @@
     {
       "customType": "regex",
       "managerFilePatterns": ["/^pyproject\\.toml$/"],
-      "matchStrings": ["required-version = \"==(?<currentValue>[^\"]+)\""],
+      "matchStrings": ["required-version = \"(?<currentValue>[^\"]+)\""],
       "depNameTemplate": "uv",
-      "datasourceTemplate": "pypi"
+      "datasourceTemplate": "pypi",
+      "versioningTemplate": "pep440"
     }
   ],
   "packageRules": [

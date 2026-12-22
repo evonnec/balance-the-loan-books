@@ -70,9 +70,9 @@ existing tag.
 5. If the repository variable `PUBLISH_TO_PYPI` is `true`, `publish-pypi` downloads the same
    artifact and runs `uv publish --trusted-publishing always`. Nothing is rebuilt.
 
-The uv version is set only by `required-version` in `pyproject.toml`; Renovate updates it.
-Local `uv` commands need that version too (`uv self update X.Y.Z`, or for a package-manager
-install, `uvx uv@X.Y.Z <command>`).
+The uv version is set only by `required-version` in `pyproject.toml`, which allows any 0.14
+release; CI installs the newest one, and Renovate raises the range. Local `uv` commands need a
+matching version too; with another one installed, use `uvx uv@0.14 <command>`.
 
 ## Publishing to PyPI (one-time setup)
 

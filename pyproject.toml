@@ -39,8 +39,9 @@ dev = [
 ]
 
 [tool.uv]
-# The one place the uv version is set: setup-uv reads it in CI, and Renovate bumps it.
-required-version = "==0.14.0"
+# The one place the uv version is set: any 0.14 release. setup-uv reads it in CI and installs the
+# newest match; Renovate raises the range. Keep it in step with uv_build above.
+required-version = ">=0.14.0,<0.15"
 
 [tool.uv.build-backend]
 module-name = "balance_the_loan_books"

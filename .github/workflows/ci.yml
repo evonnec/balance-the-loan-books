@@ -3,7 +3,7 @@ name: CI
 # Job graph:
 #   lint, format, typecheck, test (parallel) -> build (wheel + sdist, smoke-tested, uploaded as "dist")
 # Releases and PyPI publishing live only in release.yml, which calls this workflow to gate a tag.
-# uv: the version is pinned by `required-version` in pyproject.toml, which setup-uv reads.
+# uv: the version range is set by `required-version` in pyproject.toml, which setup-uv reads.
 #
 # Python: no job passes `python-version` to setup-uv. uv reads `.python-version` itself and
 # downloads a managed CPython if the runner lacks it. Passing `python-version` would export
