@@ -65,37 +65,58 @@ def _undecodable_line(path: Path) -> int:
     return 1  # pragma: no cover - the caller only asks after a decode failure
 
 
+def _records_with_start_line(path: Path, lines: Iterable[str]) -> Iterator[tuple[int, list[str]]]:
+    """Yield ``(line_number, fields)`` per CSV record, each of which must be one physical line.
+
+    A quote left open makes the reader swallow the lines that follow, so errors name the line
+    where the record starts, not the line where the reader gave up.
+    """
+    reader = csv.reader(lines, strict=True)
+    while True:
+        start = reader.line_num + 1
+        try:
+            fields = next(reader)
+        except StopIteration:
+            return
+        except csv.Error as error:
+            # "unexpected end of data" is strict mode's report of a quote still open at the end.
+            if reader.line_num == start and str(error) != "unexpected end of data":
+                raise InputError(f"{path}, line {start}: {error}") from None
+        else:
+            if reader.line_num == start:
+                yield start, fields
+                continue
+        raise InputError(f"{path}, line {start}: quoted field is not closed on the same line")
+
+
 def _rows(path: Path, required: tuple[str, ...]) -> Iterator[tuple[int, dict[str, str]]]:
     """Yield ``(line_number, row)`` for each data row, checking the header first.
 
-    Rows whose field count differs from the header's, undecodable bytes and oversized fields
-    are reported as `InputError` with the offending line.
+    Rows whose field count differs from the header's, undecodable bytes, oversized fields and
+    bad or unclosed quoting are reported as `InputError` with the offending line.
     """
     try:
         handle = path.open(newline="", encoding="utf-8")
     except FileNotFoundError:
         raise InputError(f"missing input file: {path}") from None
     with handle:
-        reader = csv.reader(handle)
+        records = _records_with_start_line(path, handle)
         try:
-            header = next(reader, [])
+            _, header = next(records, (1, []))
             missing = [name for name in required if name not in header]
             if missing:
                 raise InputError(f"{path}: missing column(s): {', '.join(missing)}")
             width = len(header)
-            for fields in reader:
+            for line, fields in records:
                 if not fields:
                     continue  # blank line
                 if len(fields) != width:
                     raise InputError(
-                        f"{path}, line {reader.line_num}: expected {width} fields, "
-                        f"found {len(fields)}"
+                        f"{path}, line {line}: expected {width} fields, found {len(fields)}"
                     )
-                yield reader.line_num, dict(zip(header, fields, strict=True))
+                yield line, dict(zip(header, fields, strict=True))
         except UnicodeDecodeError:
             raise InputError(f"{path}, line {_undecodable_line(path)}: not valid UTF-8") from None
-        except csv.Error as error:
-            raise InputError(f"{path}, line {reader.line_num}: {error}") from None
 
 
 def _records[R](

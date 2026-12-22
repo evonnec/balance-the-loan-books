@@ -204,6 +204,70 @@ def test_nan_loan_rate_leaves_previous_outputs_untouched(
     assert {p.name: p.read_bytes() for p in output_dir.iterdir()} == before
 
 
+# --- #21: unclosed and cross-line quotes -------------------------------------------------------
+
+
+def open_quote(path: Path, line: int) -> None:
+    """Open a quote, never closed, in the last column of the 1-based ``line``."""
+    fields = path.read_bytes().replace(b"\r\n", b"\n").split(b"\n")[line - 1].split(b",")
+    fields[-1] = b'"' + fields[-1]
+    replace_line(path, line, b",".join(fields))
+
+
+@pytest.mark.parametrize("name", FILES)
+@pytest.mark.parametrize("line", [1, 2], ids=["header", "first_row"])
+def test_unclosed_quote_is_rejected_on_the_line_it_starts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, line: int
+) -> None:
+    input_dir = small_input(tmp_path)
+    open_quote(input_dir / name, line)
+    assert_rejected(input_dir, capsys, name, line=line)
+
+
+def test_unclosed_quote_in_an_ignored_column_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    header, *rows = rows_of(input_dir, "loans.csv")
+    lines = [header + b",note", *(row + b",x" for row in rows if row)]
+    (input_dir / "loans.csv").write_bytes(b"\n".join(lines) + b"\n")
+    open_quote(input_dir / "loans.csv", 2)
+    assert_rejected(input_dir, capsys, "loans.csv")
+
+
+def test_stray_quotes_pairing_up_across_lines_are_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    open_quote(input_dir / "loans.csv", 2)
+    last = rows_of(input_dir, "loans.csv")[3]
+    replace_line(input_dir / "loans.csv", 4, last + b'"')
+    assert_rejected(input_dir, capsys, "loans.csv")
+
+
+def test_unclosed_quote_leaves_previous_outputs_untouched(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    output_dir = input_dir.parent / "output"
+    assert main(["--input-dir", str(input_dir), "--output-dir", str(output_dir)]) == 0
+    before = {p.name: p.read_bytes() for p in output_dir.iterdir()}
+    capsys.readouterr()
+    open_quote(input_dir / "loans.csv", 3)
+    assert_rejected(input_dir, capsys, "loans.csv", line=3)
+    assert {p.name: p.read_bytes() for p in output_dir.iterdir()} == before
+
+
+def test_single_line_quoted_field_with_a_comma_is_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    fields = rows_of(input_dir, "banks.csv")[1].split(b",")
+    fields[-1] = b'"Bank, Inc"'
+    replace_line(input_dir / "banks.csv", 2, b",".join(fields))
+    _assert_small_reference(input_dir, capsys)
+
+
 # --- #2: value ranges, states, references ---------------------------------------------------
 
 LOAN = ("0.1", 100, 1, "0.01", "MO")

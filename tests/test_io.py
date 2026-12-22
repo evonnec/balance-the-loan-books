@@ -161,10 +161,49 @@ class TestIterLoans:
     def test_error_line_number_counts_physical_lines(self, tmp_path: Path) -> None:
         path = tmp_path / "l.csv"
         path.write_bytes(
-            b'id,interest_rate,amount,default_likelihood,state\n1,0.1,10,0,"M\nO"\n2,0.1,x,0,MO\n'
+            b"id,interest_rate,amount,default_likelihood,state\n1,0.1,10,0,MO\n\n2,0.1,x,0,MO\n"
         )
         with pytest.raises(InputError, match=r"line 4: "):
             list(iter_loans(path))
+
+    @pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
+    def test_unclosed_quote_names_the_line_the_record_starts_on(
+        self, tmp_path: Path, newline: bytes
+    ) -> None:
+        path = tmp_path / "l.csv"
+        lines = [
+            b"id,interest_rate,amount,default_likelihood,state",
+            b"1,0.1,10,0,MO",
+            b"",
+            b'2,0.1,10,0,"MO',
+            b"3,0.1,10,0,MO",
+            b"",
+        ]
+        path.write_bytes(newline.join(lines))
+        stream = iter_loans(path)
+        assert next(stream).id == 1
+        with pytest.raises(InputError, match=r"line 4: quoted field is not closed"):
+            next(stream)
+
+    @pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"], ids=["lf", "crlf", "cr"])
+    def test_blank_lines_and_single_line_quotes_are_accepted(
+        self, tmp_path: Path, newline: bytes
+    ) -> None:
+        path = tmp_path / "banks.csv"
+        path.write_bytes(newline.join([b"id,name", b"", b'1,"Bank, Inc"', b"", b"2,B", b""]))
+        assert read_banks(path) == [Bank(id=1, name="Bank, Inc"), Bank(id=2, name="B")]
+
+    def test_unclosed_quote_on_the_last_line_without_a_newline(self, tmp_path: Path) -> None:
+        path = tmp_path / "l.csv"
+        path.write_bytes(b'id,interest_rate,amount,default_likelihood,state\n1,0.1,10,0,"MO')
+        with pytest.raises(InputError, match=r"line 2: quoted field is not closed"):
+            list(iter_loans(path))
+
+    def test_text_after_a_closing_quote_is_rejected(self, tmp_path: Path) -> None:
+        path = tmp_path / "banks.csv"
+        path.write_bytes(b'id,name\n1,"Bank" Inc\n2,B\n')
+        with pytest.raises(InputError, match=r"line 2: ',' expected after"):
+            read_banks(path)
 
     def test_crlf_input_is_accepted(self, tmp_path: Path) -> None:
         path = tmp_path / "l.csv"
