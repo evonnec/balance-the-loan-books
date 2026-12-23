@@ -2,6 +2,7 @@ name: CI
 
 # Job graph:
 #   lint, format, typecheck, test (parallel) -> build (wheel + sdist, smoke-tested, uploaded as "dist")
+# The macOS tests are in macos-tests.yml, and neither this workflow nor a release waits for them.
 # Releases and PyPI publishing live only in release.yml, which calls this workflow to gate a tag.
 # uv: the version range is set by `required-version` in pyproject.toml, which setup-uv reads.
 #
@@ -108,12 +109,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce and can hold a PR up for a long time, so PRs skip them. Pushes to
-        # main, manual runs and releases (which call this workflow) still test on macOS.
-        os: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '["ubuntu-latest", "windows-latest"]'
-          || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # macOS is tested in macos-tests.yml, so that nothing here waits for a scarce macOS runner.
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         shell: bash

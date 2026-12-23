@@ -1,0 +1,36 @@
+name: macOS tests
+
+# Separate from ci.yml because GitHub often has no macOS runner free: the job then waits and is
+# cancelled without running a test. Here that holds up neither CI's wheel build nor a release.
+# To test a branch on macOS before merging it, run this workflow on it by hand.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (pytest, macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          enable-cache: auto
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+      - name: Install dependencies
+        run: uv sync --locked
+      # pyproject.toml turns on --cov with branch coverage and fail_under = 100.
+      - name: Run pytest
+        run: uv run pytest --cov-report=term-missing
