@@ -85,9 +85,17 @@ Utilisation is used capacity over total capacity, rounded down to one decimal pl
 facility with no capacity). At most 20 facilities are listed, lowest ids first;
 `--summary-json` has them all.
 
-`--audit-file` and `--summary-json` are refused (exit 1) if they name an input file, an output
-file or each other, including through relative paths, symlinks or hard links. Paths that differ
-only in letter case count as the same.
+`--audit-file` and `--summary-json` are refused (exit 1), before anything is read or written, if
+they name:
+
+- something that exists and is not a regular file, such as a directory, a link to one or a FIFO;
+- an input file, an output file or each other, including through relative paths, symlinks, hard
+  links or another name for a directory (such as a volume alias);
+- a place inside one of those files, or a directory that one of them needs.
+
+Names that differ only in letter case or Unicode form (composed or decomposed accents) count as
+the same. A link to a regular file that the run does not otherwise use is replaced by the new file;
+its target is not touched.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -110,7 +118,7 @@ the commas around it.
 | --- | --- | --- |
 | `input/banks.csv` | `id,name` | `id` is unique. |
 | `input/facilities.csv` | `amount,interest_rate,id,bank_id` | `amount` is capacity in cents, 0 or more; `61104.0` is accepted, `61104.5` is rejected. `id` is unique. |
-| `input/covenants.csv` | `facility_id,max_default_likelihood,bank_id,banned_state` | Only the `bank_id` column is required. `facility_id` may be blank or absent; each row needs at least one restriction. A `facility_id` must belong to the row's `bank_id`. |
+| `input/covenants.csv` | `facility_id,max_default_likelihood,bank_id,banned_state` | Only the `bank_id` column is required. `facility_id` may be blank or absent; each row needs at least one restriction, and every filled restriction cell must produce one. A `facility_id` must belong to the row's `bank_id`. |
 | `input/loans.csv` | `interest_rate,amount,id,default_likelihood,state` | `amount` in whole cents, above 0. `id` uniqueness is the caller's job (see below). |
 | `output/assignments.csv` | `loan_id,facility_id` | One row per loan, in input order; `facility_id` is empty when unfunded. |
 | `output/yields.csv` | `facility_id,expected_yield` | One row per facility, sorted by id, including those that funded nothing (`0`). Whole cents. |
@@ -178,11 +186,12 @@ The problem statement leaves these open; each is covered by a test.
 | A covenant row with a blank `facility_id` binds the whole bank. | That is what the blank means. |
 | A row with both a likelihood and a state is two covenants. | Both restrictions must hold. |
 | `covenants.csv` may only have `bank_id`, `facility_id` and columns a builder declares. | Restriction columns are optional, so ignoring a misspelt one (`banned_sate`, `facilty_id`) would drop or widen covenants and still exit 0. |
+| A filled restriction cell from which no builder declaring its column makes a covenant is an error. | Another restriction in the row would otherwise hide that the cell was ignored. |
 | All money math is `Decimal` in the package's own 100-digit context, exact for any accepted input whatever the caller's `decimal` context; rounding is `ROUND_HALF_UP` to whole cents, once per facility on the exact sum. | No binary-float error; rounding per loan would accumulate error. Halves round away from zero, so `-0.5` becomes `-1`. |
 | `yields.csv` lists every facility, sorted by id, including id `0` and unused facilities. | A complete, stable report. |
 | Unfunded loans appear in `assignments.csv` with an empty `facility_id`. | Every input loan has exactly one output row. |
-| All output files are written to hidden temp files and renamed into place only when all are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between the two renames, a mix of old and new results. |
-| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, an unknown column in `covenants.csv` or a value under a blank one, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
+| All output files are written to hidden temp files and renamed into place only when all are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between two renames, a mix of old and new results. |
+| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, an unknown column in `covenants.csv` or a value under a blank one, a covenant row with no restriction or with a filled cell that no builder uses, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
 | The CSV readers trim and upper-case state codes on both sides and reject anything but two ASCII letters. Objects built in code are compared exactly. | A lower-case `vt` must not slip past a ban on `VT`. |
 | A non-positive loan amount is rejected, by the reader and by `Allocator.assign` (`ValueError`). | A negative amount would add capacity to a facility. |
 | Duplicate loan ids are not detected; keeping them unique is the caller's responsibility. A repeated id is processed as a separate loan and gets its own output row. | Detecting them needs a set of seen ids, O(N) memory, and loans are streamed. |
@@ -191,10 +200,10 @@ The problem statement leaves these open; each is covered by a test.
 
 ```
 src/balance_the_loan_books/
-  models.py     frozen dataclasses: Loan, Facility, Bank, CovenantRow; type aliases
+  models.py     frozen dataclasses: Loan, Facility, Bank, CovenantRow, Decision; Reason; type aliases
   yields.py     expected_yield, round_cents (Decimal arithmetic)
   covenants.py  Covenant ABC, MaxDefaultLikelihood, BannedState, ColumnBuilder, DEFAULT_BUILDERS
-  allocator.py  Allocator, TieBreak: ordered facility states, assign(loan), decide(loan)
+  allocator.py  Allocator, TieBreak: ordered facility states, Allocator.assign and Allocator.decide
   io.py         CSV readers (by header), lazy iter_loans, atomic writers, InputError
   pipeline.py   validate_references, run(input_dir, output_dir) -> RunSummary
   cli.py        argparse front end, exit codes
@@ -202,8 +211,9 @@ src/balance_the_loan_books/
 
 Data flow: `run` reads banks, facilities and covenant rows eagerly, validates references,
 builds one `Allocator`, then pulls loans from the lazy `iter_loans` reader. Each decision is
-passed to the writer as it is made and streamed into a hidden temp file. When the stream ends the
-yields are written to a second temp file, and then both are renamed into place.
+passed to the writer as it is made and streamed into a hidden temp file (the audit file, if asked
+for, into its own alongside). When the stream ends the yields, and then any summary JSON, are each
+written to a temp file, and only then are all of them renamed into place.
 
 ### Adding a covenant type
 
@@ -231,19 +241,40 @@ class MinAmount(Covenant):
 
 def build_min_amount(row: CovenantRow) -> Covenant | None:
     text = row.extra.get("min_amount")  # absent when the column or the cell is blank
-    return None if text is None else MinAmount(int(text))
+    if text is None:
+        return None
+    minimum = int(text)
+    if minimum <= 0:
+        raise ValueError(f"min_amount must be positive: {text!r}")
+    return MinAmount(minimum)
 
 
 min_amount = ColumnBuilder(("min_amount",), build_min_amount)
 run(input_dir, output_dir, builders=(*DEFAULT_BUILDERS, min_amount))
 ```
 
-- `row.extra` holds the raw cell text, so the builder parses and validates it. Raise `ValueError`
-  to reject a cell; the reader reports it with the file and line.
+- `row.extra` holds the raw cell text of custom columns, so the builder parses and validates it.
+  Raise `ValueError` to reject a cell; the reader reports it with the file and line.
+- `bank_id`, `facility_id`, `max_default_likelihood` and `banned_state` are parsed onto the row's
+  own fields of those names and are never in `extra`.
 - A column that no builder declares is an error, and so is a row that no builder turns into a
-  covenant.
+  covenant, or a filled cell unless a builder declaring its column returns a covenant for that
+  row. This is checked per builder: one that declares two columns and uses only one of them is not
+  detected.
+- `allows` must have no side effects and must work for any loan, whatever the other covenants
+  say. Do not rely on an earlier covenant having refused a loan, or count calls: assigning stops
+  at the first refusal, but explaining an unfunded loan (`--audit-file`, `Allocator.decide`) calls
+  `allows` again, on every covenant of each facility it reports.
+- A plain function works as a builder but declares no columns. To replace a built-in, wrap the
+  replacement in a `ColumnBuilder` that declares the built-in's column.
+- Builders must be pure. Each is called more than once per row (to validate the file, then once
+  for each facility the row applies to), so it must give an equal result every time and have no
+  side effects.
+- An `Allocator` given rows needs the same `builders` that `read_covenants` was given; `run` does
+  this itself.
 - Code that already has covenants, and no rows, can use
-  `Allocator.from_covenants(facilities, {facility_id: [covenant, ...]})`.
+  `Allocator.from_covenants(facilities, {facility_id: [covenant, ...]})`. Each entry must be a
+  sequence.
 
 ### Streaming and atomic writes
 
@@ -258,8 +289,9 @@ file, `yields.csv`, summary JSON. The guarantee:
 - Each file is replaced atomically, so it is wholly old or wholly new.
 - The set is not atomic. If a later rename fails, or the process is killed between two, the files
   renamed so far are new and the rest are old: for example a new `assignments.csv` next to an old
-  `yields.csv`. Rerun to get a matching set.
-- Temp files are removed on failure, but a killed process can leave them behind.
+  `yields.csv`. Fix the cause and rerun to get a matching set.
+- Temp files are removed on failure. A process that is killed or interrupted at the wrong moment, or
+  whose output directory becomes unwritable, can leave them behind; they are safe to delete.
 - The directory itself is not `fsync`ed, so a power loss just after a run can undo a rename.
 
 New output files get mode `0o666` less the umask; the mode of a replaced file is not carried over.
@@ -299,7 +331,7 @@ uv run python benchmarks/bench_allocator.py --loans 300000 --facilities 15 --end
 
 | Data set | Loans | Funded | Outcome |
 | --- | --- | --- | --- |
-| `data/small` | 3 | 3 | Output equals the committed reference, which was worked by hand, exactly (`1,1 / 2,2 / 3,1`; yields 16375 and 3504). |
+| `data/small` | 3 | 3 | Output equals the committed reference, which predates this program and matches the [hand-worked example](docs/worked-example.md), exactly (`1,1 / 2,2 / 3,1`; yields 16375 and 3504). |
 | `data/large` | 425 | 424 | Default (`lowest-id`) output equals the committed files in `data/large/output`. Those are a snapshot of this program's own output, verified by the independent checker in `tests/checker.py`. Loan 425 is unfunded. |
 
 ### Tie-break among equal rates
@@ -352,10 +384,12 @@ subset, since the coverage threshold applies to the whole suite.
 
 ## Python 3.15 notes
 
-- **Lazy imports (PEP 810):** `lazy import csv` in `io.py` and `lazy import argparse` in `cli.py`
-  defer loading those modules until first use. The CLI builds its parser and reads CSV on every
-  run, so both modules are loaded anyway; the only saving is for code that imports the library
-  without running the CLI or reading files.
+- **Lazy imports (PEP 810):** `csv` in `io.py`, `argparse` in `cli.py`, and `json`, `fractions`
+  and `unicodedata` in `pipeline.py` are imported lazily, so each loads on first use. The CLI
+  builds its parser and reads CSV on every run, so `csv` and `argparse` are loaded anyway.
+  `pipeline.py` needs `json` only for `--summary-json`, `unicodedata` only to check the paths of
+  the two optional files, and `fractions` only for `FacilityUsage.utilisation`, which the CLI does
+  not read.
 - **Unparenthesised `except` (PEP 758):** `except InputError, OSError:` in `cli.py`. Without
   parentheses the clause cannot bind `as`, so the error is read from `sys.exception()`.
 - **`type` aliases (PEP 695):** `Cents`, `FacilityId`, `LoanId`, `BankId` in `models.py` and

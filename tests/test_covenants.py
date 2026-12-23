@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -269,6 +269,99 @@ class TestCustomColumn:
             read_covenants(path, builders=WITH_MIN_AMOUNT_COLUMN)
 
 
+def _ignores_its_column(row: CovenantRow) -> Covenant | None:
+    value = row.extra.get("wrong_key")
+    return None if value is None else MinAmount(int(value))
+
+
+def _plain_min_amount(row: CovenantRow) -> Covenant | None:
+    # Declares no column: it piggy-backs on the built-in state field.
+    return MinAmount(500) if row.banned_state == "ZZ" else None
+
+
+class TestIgnoredCells:
+    @pytest.mark.parametrize(
+        ("column", "builders"),
+        [
+            (
+                "min_amount",
+                (*DEFAULT_BUILDERS, ColumnBuilder(("min_amount",), _ignores_its_column)),
+            ),
+            (
+                "banned_state",
+                (
+                    DEFAULT_BUILDERS[0],
+                    ColumnBuilder(("banned_state",), _ignores_its_column),
+                    ColumnBuilder(("min_amount",), _min_amount_column),
+                ),
+            ),
+        ],
+    )
+    def test_cell_its_builder_ignores_is_rejected_despite_another_restriction(
+        self, tmp_path: Path, column: str, builders: tuple[CovenantBuilder, ...]
+    ) -> None:
+        path = _covenants_csv(tmp_path, "bank_id,facility_id,min_amount,banned_state", "1,1,500,VT")
+        message = rf"covenants\.csv, line 2: no builder made a covenant from column\(s\): {column}$"
+        with pytest.raises(InputError, match=message):
+            read_covenants(path, builders=builders)
+
+    def test_builders_may_share_a_column(self, tmp_path: Path) -> None:
+        path = _covenants_csv(tmp_path, "bank_id,min_amount", "1,500")
+        builders: tuple[CovenantBuilder, ...] = (
+            ColumnBuilder(("min_amount",), _ignores_its_column),
+            ColumnBuilder(("min_amount",), _min_amount_column),
+        )
+        assert len(read_covenants(path, builders=builders)) == 1
+
+    def test_declared_key_column_is_not_treated_as_a_restriction(self, tmp_path: Path) -> None:
+        path = _covenants_csv(tmp_path, "bank_id,banned_state", "1,VT")
+        key = ColumnBuilder(("bank_id",), _ignores_its_column)
+        builders: tuple[CovenantBuilder, ...] = (*DEFAULT_BUILDERS, key)
+        assert len(read_covenants(path, builders=builders)) == 1
+
+
+class TestPlainFunctionBuilder:
+    builders: tuple[CovenantBuilder, ...] = (*DEFAULT_BUILDERS, _plain_min_amount)
+
+    def test_runs_end_to_end(self, tmp_path: Path) -> None:
+        input_dir = write_dataset(
+            tmp_path,
+            covenants=[(1, None, 1, "ZZ")],
+            loans=[("0.15", 499, 1, "0.02", "MO"), ("0.15", 500, 2, "0.02", "MO")],
+        )
+        run(input_dir, tmp_path / "out", builders=self.builders)
+        assert read_text(tmp_path / "out" / "assignments.csv") == "loan_id,facility_id\n1,\n2,1\n"
+
+    def test_misspelt_column_is_still_rejected(self, tmp_path: Path) -> None:
+        path = _covenants_csv(tmp_path, "bank_id,banned_state,banned_sate", "1,ZZ,VT")
+        with pytest.raises(InputError, match="unknown column"):
+            read_covenants(path, builders=self.builders)
+
+
+class TestCustomRows:
+    def test_bank_wide_row_with_a_custom_column_binds_every_facility(self, tmp_path: Path) -> None:
+        path = _covenants_csv(tmp_path, "bank_id,min_amount", "1,500")
+        rows = read_covenants(path, builders=WITH_MIN_AMOUNT_COLUMN)
+        for id in (1, 2):
+            facility = make_facility(id=id)
+            assert covenants_for_facility(facility, rows, WITH_MIN_AMOUNT_COLUMN) == (
+                MinAmount(500),
+            )
+
+    def test_row_with_two_custom_columns_yields_both(self, tmp_path: Path) -> None:
+        def other(row: CovenantRow) -> Covenant | None:
+            text = row.extra.get("blocked")
+            return None if text is None else BannedState(text)
+
+        builders: tuple[CovenantBuilder, ...] = (
+            *WITH_MIN_AMOUNT_COLUMN,
+            ColumnBuilder(("blocked",), other),
+        )
+        path = _covenants_csv(tmp_path, "bank_id,min_amount,blocked", "1,500,VT")
+        [row] = read_covenants(path, builders=builders)
+        assert build_covenants(row, builders) == (MinAmount(500), BannedState("VT"))
+
+
 class TestCovenantRowExtra:
     def test_extra_is_a_read_only_copy(self) -> None:
         source = {"min_amount": "500"}
@@ -294,10 +387,10 @@ class TestFromCovenants:
         assert allocator.assign(make_loan(id=1, amount=499)) == 2
         assert allocator.assign(make_loan(id=2, amount=500)) == 1
 
-    def test_tie_break_and_one_shot_iterables_are_honoured(self) -> None:
+    def test_tie_break_and_one_shot_facilities_are_honoured(self) -> None:
         facilities = (make_facility(id=id) for id in (1, 2))
         allocator = Allocator.from_covenants(
-            facilities, {2: iter([BannedState("VT")])}, tie_break=TieBreak.HIGHEST_ID
+            facilities, {2: (BannedState("VT"),)}, tie_break=TieBreak.HIGHEST_ID
         )
         assert allocator.assign(make_loan(id=1, state="VT")) == 1
         assert allocator.assign(make_loan(id=2, state="VT")) == 1
@@ -306,3 +399,32 @@ class TestFromCovenants:
     def test_entry_for_an_unknown_facility_is_rejected(self) -> None:
         with pytest.raises(ValueError, match=r"unknown facilities: \[3\]"):
             Allocator.from_covenants(self.facilities, {3: [BannedState("VT")]})
+
+    def test_unknown_keys_of_mixed_types_are_still_reported(self) -> None:
+        covenants: Any = {3: [BannedState("VT")], "1": [BannedState("VT")]}
+        with pytest.raises(ValueError, match=r"unknown facilities: \['1', 3\]"):
+            Allocator.from_covenants(self.facilities, covenants)
+
+    def test_repeated_facility_id_is_rejected(self) -> None:
+        facilities = (make_facility(id=1), make_facility(id=1, bank_id=2))
+        with pytest.raises(ValueError, match="duplicate facility id: 1"):
+            Allocator.from_covenants(facilities, {})
+
+    def test_shared_iterator_is_rejected_rather_than_drained(self) -> None:
+        shared: Any = iter([BannedState("VT")])
+        with pytest.raises(TypeError, match="facility 1 must be a sequence"):
+            Allocator.from_covenants(self.facilities, {1: shared, 2: shared})
+
+    def test_shared_sequence_binds_every_facility_and_is_copied(self) -> None:
+        shared: list[Covenant] = [BannedState("VT")]
+        allocator = Allocator.from_covenants(self.facilities, {1: shared, 2: shared})
+        shared.clear()
+        assert allocator.assign(make_loan(state="VT")) is None
+
+    def test_subclass_gets_its_own_type(self) -> None:
+        class Named(Allocator):
+            pass
+
+        allocator = Named.from_covenants(self.facilities, {1: [BannedState("VT")]})
+        assert type(allocator) is Named
+        assert allocator.assign(make_loan(state="VT")) == 2

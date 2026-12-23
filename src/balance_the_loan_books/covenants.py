@@ -22,7 +22,12 @@ class Covenant(ABC):
 
     @abstractmethod
     def allows(self, loan: Loan) -> bool:
-        """Return ``True`` if the covenant permits funding ``loan``."""
+        """Return ``True`` if the covenant permits funding ``loan``.
+
+        It must have no side effects and must work for any loan, whatever the other covenants
+        say: how often it is called, and for which loans, is not fixed. For example, explaining
+        an unfunded loan calls it again, without stopping at the first refusal.
+        """
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +56,12 @@ class BannedState(Covenant):
 
 
 type CovenantBuilder = Callable[[CovenantRow], Covenant | None]
+"""Turns a row into one covenant, or ``None`` when the row does not use that kind.
+
+A builder must be pure: it is called more than once per row (once to validate the file, then once
+for each facility the row applies to), so it must return an equal result every time and have no
+side effects. A plain function declares no columns; see `ColumnBuilder`.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +69,14 @@ class ColumnBuilder:
     """A builder together with the ``covenants.csv`` columns it reads.
 
     The reader rejects a column that no builder declares, so that a misspelt header cannot
-    silently drop restrictions. ``build`` raises :class:`ValueError` to reject a cell.
+    silently drop restrictions. It also rejects a filled cell unless a builder declaring its
+    column returns a covenant for that row. Columns are checked per builder, not one by one: a
+    builder that declares two columns and uses only one of them is not detected.
+
+    ``build`` raises :class:`ValueError` to reject a cell. It finds ``max_default_likelihood`` and
+    ``banned_state`` on the row's fields of those names (as ``bank_id`` and ``facility_id`` are),
+    never in ``row.extra``, which holds only the other columns. Replacing a built-in therefore
+    takes a ``ColumnBuilder`` declaring its column: a plain function declares none.
     """
 
     columns: tuple[str, ...]

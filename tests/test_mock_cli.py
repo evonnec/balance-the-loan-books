@@ -41,7 +41,7 @@ def test_path_resolution_passed_to_run(
     assert _paths(runner) == (Path(expected_in), Path(expected_out))
 
 
-def test_success_writes_one_summary_line_to_stderr_and_nothing_to_stdout(
+def test_success_writes_two_summary_lines_to_stderr_and_nothing_to_stdout(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(cli, "run", mock.Mock(return_value=SUMMARY))
@@ -119,7 +119,7 @@ def test_subprocess_success_contract(tmp_path: Path) -> None:
     assert (result.returncode, result.stdout) == (0, "")
     first, second = result.stderr.splitlines()
     assert first == f"funded 3 of 3 loans across 2 facilities; wrote {tmp_path}"
-    assert second.startswith("unfunded 0 loans totalling 0 cents; utilisation: 1=")
+    assert second == "unfunded 0 loans totalling 0 cents; utilisation: 1=67.8%, 2=83.7%"
 
 
 def test_subprocess_bad_input_contract(tmp_path: Path) -> None:
