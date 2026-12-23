@@ -12,7 +12,7 @@ from balance_the_loan_books.covenants import (
     covenants_for_facility,
 )
 from balance_the_loan_books.models import Cents, CovenantRow, Facility, FacilityId, Loan
-from balance_the_loan_books.yields import expected_yield, round_cents
+from balance_the_loan_books.yields import expected_yield, money_context, round_cents
 
 
 class TieBreak(StrEnum):
@@ -69,11 +69,17 @@ class Allocator:
         ]
 
     def assign(self, loan: Loan) -> FacilityId | None:
-        """Assign ``loan`` and return its facility id, or ``None`` if no facility can take it."""
+        """Assign ``loan`` and return its facility id, or ``None`` if no facility can take it.
+
+        Raises :class:`ValueError` for a non-positive amount, which would add capacity.
+        """
+        if loan.amount <= 0:
+            raise ValueError(f"loan {loan.id}: amount must be positive, got {loan.amount}")
         for state in self._states:
             if state.accepts(loan):
                 state.remaining -= loan.amount
-                state.total_yield += expected_yield(loan, state.facility.interest_rate)
+                with money_context():
+                    state.total_yield += expected_yield(loan, state.facility.interest_rate)
                 return state.facility.id
         return None
 

@@ -94,6 +94,8 @@ def test_allocator_matches_brute_force_oracle(scenario: Scenario) -> None:
             if loan.amount <= remaining[f.id] and _permits(f, scenario.rows, loan)
         ]
         chosen = allocator.assign(loan)
+        left = {s.facility.id: s.remaining for s in allocator._states}
+        assert all(value >= 0 for value in left.values()), "facility exceeded capacity"
 
         if not feasible:
             assert chosen is None, "unfunded loans must truly have no feasible facility"
@@ -105,7 +107,7 @@ def test_allocator_matches_brute_force_oracle(scenario: Scenario) -> None:
         facility = by_id[chosen]
         assert _permits(facility, scenario.rows, loan), "funded loan violates a covenant"
         remaining[chosen] -= loan.amount
-        assert remaining[chosen] >= 0, "facility exceeded capacity"
+        assert left[chosen] == remaining[chosen]
         loan_yields[chosen] += expected_yield(loan, facility.interest_rate)
 
     assert allocator.yields() == sorted(

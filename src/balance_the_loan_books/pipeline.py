@@ -58,8 +58,13 @@ def run(
     """
     banks = read_banks(input_dir / "banks.csv")
     facilities = read_facilities(input_dir / "facilities.csv")
-    covenant_rows = read_covenants(input_dir / "covenants.csv")
-    validate_references(facilities, covenant_rows, {b.id for b in banks})
+    bank_ids = {b.id for b in banks}
+    # Facilities are checked first so that each facility id names exactly one bank.
+    validate_references(facilities, [], bank_ids)
+    covenant_rows = read_covenants(
+        input_dir / "covenants.csv", {f.id: f.bank_id for f in facilities}
+    )
+    validate_references(facilities, covenant_rows, bank_ids)
     allocator = Allocator(facilities, covenant_rows, tie_break=tie_break, builders=builders)
 
     loans = 0

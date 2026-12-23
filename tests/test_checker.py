@@ -209,4 +209,4 @@ def test_checker_covenant_logic_is_inclusive_and_bank_scoped() -> None:
     assert checker.covenant_ok(fac1, loan, bank_wide)  # equal to the maximum is allowed
     assert checker.covenant_ok(fac2, loan, [checker.Cov(1, None, Fraction(0), "MO")])  # other bank
     assert not checker.covenant_ok(fac1, loan, [checker.Cov(1, None, Fraction(5, 100), None)])
-    assert not checker.covenant_ok(fac1, loan, [checker.Cov(2, 1, None, "MO")])  # facility wins
+    assert not checker.covenant_ok(fac1, loan, [checker.Cov(1, 1, None, "MO")])  # facility row
