@@ -7,7 +7,8 @@ name: Release
 #
 # Job graph:
 #   check-tag -> verify (all of ci.yml) -> build -> github-release -> publish-pypi (opt-in)
-# Every job after check-tag works on the commit SHA it resolved, not on the movable tag name.
+# verify and build work on the commit SHA that check-tag resolved, not on the movable tag name;
+# github-release fails if the tag no longer points at that commit.
 
 on:
   push:
@@ -37,6 +38,12 @@ jobs:
       sha: ${{ steps.tag.outputs.sha }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
+      # A manual run uses the workflow files of the selected branch, so only main's gates count.
+      - name: Refuse a manual run from another branch
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow from main"
+          exit 1
       - name: Check out tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,8 +131,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
+          SHA: ${{ needs.check-tag.outputs.sha }}
           PRERELEASE: ${{ needs.check-tag.outputs.prerelease }}
         run: |
+          # The long ref form also resolves annotated tags to their commit.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+          if [[ "$current" != "$SHA" ]]; then
+            echo "::error::Tag $TAG moved from $SHA to $current during this run"
+            exit 1
+          fi
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \

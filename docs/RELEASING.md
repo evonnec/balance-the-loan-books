@@ -55,7 +55,7 @@ are marked as pre-releases on GitHub.
    points at a commit that is not on `main`.
 
 The workflow can also be run manually (Actions, Release, Run workflow) with the name of an
-existing tag.
+existing tag. Leave the branch set to `main`; a manual run from any other branch is refused.
 
 ## What the workflow does
 
@@ -65,14 +65,15 @@ existing tag.
    Windows, and the wheel smoke test.
 3. `build` runs `uv build` (sdist and wheel), smoke-tests the wheel with
    `.github/scripts/check-wheel.sh` and uploads `dist/` as a workflow artifact.
-4. `github-release` creates a GitHub Release with generated notes and those files attached. It
-   is the only job that can write to the repository.
+4. `github-release` fails if the tag has moved since step 1. Otherwise it creates a GitHub
+   Release with generated notes and those files attached. It is the only job that can write to
+   the repository.
 5. If the repository variable `PUBLISH_TO_PYPI` is `true`, `publish-pypi` downloads the same
    artifact and runs `uv publish --trusted-publishing always`. Nothing is rebuilt.
 
-The uv version is set only by `required-version` in `pyproject.toml`, which allows any 0.14
-release; CI installs the newest one, and Renovate raises the range. Local `uv` commands need a
-matching version too; with another one installed, use `uvx uv@0.14 <command>`.
+The uv version is set only by `required-version` in `pyproject.toml`, a range from
+which CI installs the newest release; Renovate raises it. Local `uv` commands need a matching
+version too; the README shows how to run one without installing it.
 
 ## Publishing to PyPI (one-time setup)
 
@@ -84,7 +85,8 @@ Check that the name `balance-the-loan-books` is still available on PyPI before t
    `balance-the-loan-books`, workflow `release.yml`, environment `pypi`. The first
    successful publish creates the project.
 3. In the GitHub repo, Settings, Environments, create an environment named `pypi`.
-   Optionally require reviewer approval, so each publish waits for a manual approval.
+   Under "Deployment branches and tags", allow only the branch `main` (for manual runs) and tags
+   matching `v*`. Optionally require reviewer approval, so each publish waits for it.
 4. Enable the job:
 
    ```sh
@@ -102,7 +104,8 @@ To stop publishing, delete the variable: `gh variable delete PUBLISH_TO_PYPI`.
 
 ## Recovering from a bad tag
 
-If the Release workflow failed, or the tag points at the wrong commit, and nothing reached PyPI:
+If a Release run for the tag is still going, cancel it first (`gh run cancel <run-id>`), so that it
+cannot publish the bad commit. Then, if nothing reached PyPI:
 
 ```sh
 git tag -d vX.Y.Z
