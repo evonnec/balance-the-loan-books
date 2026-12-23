@@ -564,6 +564,17 @@ def test_repeated_ignored_column_is_rejected_with_its_name_escaped(
     assert err.endswith(f"line 1: duplicate column: {name.decode()!r}\n")
 
 
+@pytest.mark.parametrize("invisible", ["\u200b", "\u00ad", "\0"], ids=["zwsp", "shy", "nul"])
+def test_column_repeated_with_an_invisible_character_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], invisible: str
+) -> None:
+    input_dir = small_input(tmp_path)
+    _with_extra_columns(input_dir, f"amount{invisible}".encode())
+    code, err = run_cli(input_dir, capsys)
+    assert code == 1
+    assert err.endswith(f"line 1: duplicate column: {f'amount{invisible}'!r}\n")
+
+
 def test_header_names_are_case_sensitive(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

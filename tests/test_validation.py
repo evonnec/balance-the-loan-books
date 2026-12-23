@@ -284,6 +284,14 @@ class TestReferences:
             read_covenants(path, {1: 1})
         assert read_covenants(path)[0].bank_id == 2  # nothing to compare against
 
+    @pytest.mark.parametrize(("facility", "owner"), [(0, 1), (1, 0)])
+    def test_id_zero_is_not_mistaken_for_a_missing_id(
+        self, tmp_path: Path, facility: int, owner: int
+    ) -> None:
+        path = covenants_file(tmp_path, facility=facility, bank=2, state="MO")
+        with pytest.raises(InputError, match=f"facility {facility} belongs to bank {owner}, not"):
+            read_covenants(path, {facility: owner})
+
     def test_duplicate_facility_id_is_reported_before_a_bank_mismatch(self, tmp_path: Path) -> None:
         input_dir = write_dataset(
             tmp_path,

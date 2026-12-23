@@ -23,7 +23,7 @@ from balance_the_loan_books.models import (
 
 
 class InputError(ValueError):
-    """An input file is missing, lacks a column, or contains an unparseable value."""
+    """An input file is missing or malformed, or holds an invalid or inconsistent value."""
 
 
 MAX_AMOUNT_CENTS = 10**15
@@ -150,7 +150,9 @@ def _shown(value: object) -> str:
 def _header_names(path: Path, line: int, fields: list[str], required: tuple[str, ...]) -> list[str]:
     """Return the header names, stripped, after checking them.
 
-    Blank names (as left by trailing commas) name no column, so they may repeat.
+    Blank names (as left by trailing commas) name no column, so they may repeat. Names that
+    differ only in invisible characters look the same to whoever wrote the file, so they count
+    as duplicates.
     """
     names = [field.strip() for field in fields]
     seen: set[str] = set()
@@ -158,11 +160,12 @@ def _header_names(path: Path, line: int, fields: list[str], required: tuple[str,
         # csv reads a quote after a space literally, so a comma inside it would split the name.
         if field != field.lstrip() and name.startswith('"'):
             raise InputError(f"{path}, line {line}: space before a quoted header: {_shown(field)}")
-        if name in seen:
+        visible = "".join(char for char in name if char.isprintable()).strip()
+        if visible in seen:
             raise InputError(f"{path}, line {line}: duplicate column: {_shown(name)}")
-        if name:
-            seen.add(name)
-    missing = [name for name in required if name not in seen]
+        if visible:
+            seen.add(visible)
+    missing = [name for name in required if name not in names]
     if missing:
         raise InputError(f"{path}: missing column(s): {', '.join(missing)}; found: {_shown(names)}")
     return names
