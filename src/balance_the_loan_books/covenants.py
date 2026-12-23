@@ -22,7 +22,12 @@ class Covenant(ABC):
 
     @abstractmethod
     def allows(self, loan: Loan) -> bool:
-        """Return ``True`` if the covenant permits funding ``loan``."""
+        """Return ``True`` if the covenant permits funding ``loan``.
+
+        It must have no side effects and must work for any loan, whatever the other covenants
+        say: how often it is called, and for which loans, is not fixed. For example, explaining
+        an unfunded loan calls it again, without stopping at the first refusal.
+        """
 
 
 @dataclass(frozen=True, slots=True)

@@ -85,9 +85,17 @@ Utilisation is used capacity over total capacity, rounded down to one decimal pl
 facility with no capacity). At most 20 facilities are listed, lowest ids first;
 `--summary-json` has them all.
 
-`--audit-file` and `--summary-json` are refused (exit 1) if they name an input file, an output
-file or each other, including through relative paths, symlinks or hard links. Paths that differ
-only in letter case count as the same.
+`--audit-file` and `--summary-json` are refused (exit 1), before anything is read or written, if
+they name:
+
+- something that exists and is not a regular file, such as a directory, a link to one or a FIFO;
+- an input file, an output file or each other, including through relative paths, symlinks, hard
+  links or another name for a directory (such as a volume alias);
+- a place inside one of those files, or a directory that one of them needs.
+
+Names that differ only in letter case or Unicode form (composed or decomposed accents) count as
+the same. A link to a regular file that the run does not otherwise use is replaced by the new file;
+its target is not touched.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -192,10 +200,10 @@ The problem statement leaves these open; each is covered by a test.
 
 ```
 src/balance_the_loan_books/
-  models.py     frozen dataclasses: Loan, Facility, Bank, CovenantRow; type aliases
+  models.py     frozen dataclasses: Loan, Facility, Bank, CovenantRow, Decision; Reason; type aliases
   yields.py     expected_yield, round_cents (Decimal arithmetic)
   covenants.py  Covenant ABC, MaxDefaultLikelihood, BannedState, ColumnBuilder, DEFAULT_BUILDERS
-  allocator.py  Allocator, TieBreak: ordered facility states, assign(loan), decide(loan)
+  allocator.py  Allocator, TieBreak: ordered facility states, Allocator.assign and Allocator.decide
   io.py         CSV readers (by header), lazy iter_loans, atomic writers, InputError
   pipeline.py   validate_references, run(input_dir, output_dir) -> RunSummary
   cli.py        argparse front end, exit codes
@@ -203,8 +211,9 @@ src/balance_the_loan_books/
 
 Data flow: `run` reads banks, facilities and covenant rows eagerly, validates references,
 builds one `Allocator`, then pulls loans from the lazy `iter_loans` reader. Each decision is
-passed to the writer as it is made and streamed into a hidden temp file. When the stream ends the
-yields are written to a second temp file, and then both are renamed into place.
+passed to the writer as it is made and streamed into a hidden temp file (the audit file, if asked
+for, into its own alongside). When the stream ends the yields, and then any summary JSON, are each
+written to a temp file, and only then are all of them renamed into place.
 
 ### Adding a covenant type
 
@@ -252,6 +261,10 @@ run(input_dir, output_dir, builders=(*DEFAULT_BUILDERS, min_amount))
   covenant, or a filled cell unless a builder declaring its column returns a covenant for that
   row. This is checked per builder: one that declares two columns and uses only one of them is not
   detected.
+- `allows` must have no side effects and must work for any loan, whatever the other covenants
+  say. Do not rely on an earlier covenant having refused a loan, or count calls: assigning stops
+  at the first refusal, but explaining an unfunded loan (`--audit-file`, `Allocator.decide`) calls
+  `allows` again, on every covenant of each facility it reports.
 - A plain function works as a builder but declares no columns. To replace a built-in, wrap the
   replacement in a `ColumnBuilder` that declares the built-in's column.
 - Builders must be pure. Each is called more than once per row (to validate the file, then once
@@ -348,10 +361,12 @@ subset, since the coverage threshold applies to the whole suite.
 
 ## Python 3.15 notes
 
-- **Lazy imports (PEP 810):** `lazy import csv` in `io.py` and `lazy import argparse` in `cli.py`
-  defer loading those modules until first use. The CLI builds its parser and reads CSV on every
-  run, so both modules are loaded anyway; the only saving is for code that imports the library
-  without running the CLI or reading files.
+- **Lazy imports (PEP 810):** `csv` in `io.py`, `argparse` in `cli.py`, and `json`, `fractions`
+  and `unicodedata` in `pipeline.py` are imported lazily, so each loads on first use. The CLI
+  builds its parser and reads CSV on every run, so `csv` and `argparse` are loaded anyway.
+  `pipeline.py` needs `json` only for `--summary-json`, `unicodedata` only to check the paths of
+  the two optional files, and `fractions` only for `FacilityUsage.utilisation`, which the CLI does
+  not read.
 - **Unparenthesised `except` (PEP 758):** `except InputError, OSError:` in `cli.py`. Without
   parentheses the clause cannot bind `as`, so the error is read from `sys.exception()`.
 - **`type` aliases (PEP 695):** `Cents`, `FacilityId`, `LoanId`, `BankId` in `models.py` and

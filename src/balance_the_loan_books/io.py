@@ -398,7 +398,7 @@ def _create_temp(path: Path) -> tuple[int, Path]:
 def _replacing() -> Iterator[list[tuple[Path, Path]]]:
     """Move staged files into place, back to back, if the block succeeds.
 
-    Yields a list of ``(temp, destination)`` pairs for `_staged_csv` to fill. No destination is
+    Yields a list of ``(temp, destination)`` pairs for `_staged_file` to fill. No destination is
     touched unless every file was staged. Temp files still present on exit are removed.
     """
     staged: list[tuple[Path, Path]] = []

@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import tracemalloc
+import unicodedata
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -179,6 +180,7 @@ def test_audit_file_and_summary(tmp_path: Path, capsys: pytest.CaptureFixture[st
         "2,,covenants:BannedState;MaxDefaultLikelihood,\n"
         "3,,no_capacity,\n"
     )
+    assert read_text(summary).endswith("}\n")
     assert json.loads(read_text(summary)) == {
         "loans": 3,
         "funded": 1,
@@ -210,6 +212,27 @@ def test_summary_line_stays_short_with_many_facilities(
     assert main(_args(input_dir, tmp_path / "out")) == 0
     second = capsys.readouterr().err.splitlines()[1]
     assert second.endswith("20=0.0%, and 3 more (see --summary-json)")
+
+
+def test_a_facility_that_is_not_full_never_shows_100_percent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = write_dataset(
+        tmp_path,
+        facilities=((10_000, "0.05", 1, 1),),
+        loans=(("0.15", 9999, 1, "0", "MO"),),
+    )
+    assert main(_args(input_dir, tmp_path / "out")) == 0
+    assert capsys.readouterr().err.splitlines()[1].endswith("utilisation: 1=99.9%")
+
+
+def test_one_facility_past_the_limit_is_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    facilities = [(1000, "0.05", i, 1) for i in range(1, 22)]
+    assert main(_args(write_dataset(tmp_path, facilities=facilities), tmp_path / "out")) == 0
+    second = capsys.readouterr().err.splitlines()[1]
+    assert second.endswith("20=0.0%, and 1 more (see --summary-json)")
 
 
 def test_yields_are_plain_decimals_without_an_exponent(tmp_path: Path) -> None:
@@ -292,11 +315,14 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 
 def _assert_refused(
-    tmp_path: Path, flags: list[str | Path], capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    flags: list[str | Path],
+    capsys: pytest.CaptureFixture[str],
+    named: str = "--",
 ) -> None:
     before = _tree(tmp_path)
     assert main(_args(tmp_path / "input", tmp_path / "out", *flags)) == 1
-    assert capsys.readouterr().err.startswith("error: --")
+    assert capsys.readouterr().err.startswith(f"error: {named}")
     assert _tree(tmp_path) == before
 
 
@@ -327,7 +353,7 @@ def test_a_path_that_clashes_is_refused(
     input_dir = _mixed_input(tmp_path)
     if previous_run:
         run(input_dir, tmp_path / "out")
-    _assert_refused(tmp_path, [flag, tmp_path / target], capsys)
+    _assert_refused(tmp_path, [flag, tmp_path / target], capsys, f"{flag} {tmp_path / target} ")
 
 
 @pytest.mark.parametrize("flag", FLAGS)
@@ -374,6 +400,127 @@ def test_the_two_new_files_may_not_be_the_same(
 def test_a_path_without_a_file_name_is_refused(tmp_path: Path, path: str) -> None:
     with pytest.raises(InputError, match="not a file path"):
         run(_mixed_input(tmp_path), tmp_path / "out", audit_file=Path(path))
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("output_dir", "flags", "named"),
+    [
+        ("out", {"--audit-file": "link"}, "--audit-file"),
+        ("linked_out", {"--audit-file": "linked_out"}, "--audit-file"),
+        ("out", {"--audit-file": "link/a.csv", "--summary-json": "link"}, "--summary-json"),
+        ("out", {"--summary-json": "fifo"}, "--summary-json"),
+        ("out", {"--audit-file": "v1"}, "--audit-file"),
+    ],
+    ids=["link-to-directory", "linked-output-dir", "link-used-as-parent", "fifo", "directory"],
+)
+def test_a_path_that_is_not_a_regular_file_is_refused_before_any_input_is_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    output_dir: str,
+    flags: dict[str, str],
+    named: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("v1").mkdir()
+    Path("link").symlink_to("v1", target_is_directory=True)
+    Path("linked_out").symlink_to("v1", target_is_directory=True)
+    os.mkfifo("fifo")
+    argv = _args(tmp_path / "no-input", Path(output_dir), *(a for f in flags.items() for a in f))
+    assert main(argv) == 1
+    assert capsys.readouterr().err == (
+        f"error: {named} exists and is not a regular file: {flags[named]}\n"
+    )
+    assert Path("link").is_symlink() and Path("linked_out").is_symlink()
+    assert Path("fifo").is_fifo()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fifo", "link", "linked_out", "v1"]
+    assert not list(Path("v1").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("output_dir", "flags", "named"),
+    [
+        ("out/sub", {"--audit-file": "out"}, "--audit-file"),
+        ("out", {"--audit-file": "rep/audit.csv", "--summary-json": "rep"}, "--summary-json"),
+        ("out", {"--audit-file": "rep", "--summary-json": "rep/s.json"}, "--summary-json"),
+    ],
+)
+def test_a_path_needed_as_a_directory_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    output_dir: str,
+    flags: dict[str, str],
+    named: str,
+) -> None:
+    _mixed_input(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = sorted(tmp_path.rglob("*"))
+    extra = (a for f in flags.items() for a in f)
+    assert main(_args(tmp_path / "input", Path(output_dir), *extra)) == 1
+    assert capsys.readouterr().err.startswith(f"error: {named} {Path(flags[named])} ")
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+COMPOSED = unicodedata.normalize("NFC", "caf\u00e9")
+DECOMPOSED = unicodedata.normalize("NFD", COMPOSED)
+
+
+@pytest.mark.parametrize(
+    ("output_dir", "audit", "summary"),
+    [
+        (COMPOSED, None, f"{DECOMPOSED}/yields.csv"),
+        (DECOMPOSED, f"{COMPOSED}/assignments.csv", None),
+        ("out", COMPOSED, DECOMPOSED),
+    ],
+)
+def test_two_unicode_forms_of_one_new_name_are_refused(
+    tmp_path: Path, output_dir: str, audit: str | None, summary: str | None
+) -> None:
+    input_dir = _mixed_input(tmp_path)
+    before = _tree(tmp_path)
+    with pytest.raises(InputError, match="is the same file"):
+        run(
+            input_dir,
+            tmp_path / output_dir,
+            audit_file=None if audit is None else tmp_path / audit,
+            summary_json=None if summary is None else tmp_path / summary,
+        )
+    assert _tree(tmp_path) == before
+
+
+@posix_only
+@pytest.mark.parametrize("previous_run", [False, True])
+def test_a_volume_alias_of_an_output_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], previous_run: bool
+) -> None:
+    real = tmp_path.resolve()
+    alias = Path("/System/Volumes/Data", real.relative_to(real.anchor))
+    if not alias.exists():
+        pytest.skip("no /System/Volumes/Data alias of the temporary directory")
+    input_dir = _mixed_input(tmp_path)
+    if previous_run:
+        run(input_dir, tmp_path / "out")
+    _assert_refused(tmp_path, ["--summary-json", alias / "out" / "yields.csv"], capsys)
+
+
+@pytest.mark.parametrize("name", ["yields.csv.audit", "yields"])
+def test_a_name_that_only_starts_like_an_output_is_allowed(tmp_path: Path, name: str) -> None:
+    out = tmp_path / "out"
+    run(_mixed_input(tmp_path), out, audit_file=out / name)
+    assert read_text(out / name).startswith("loan_id,facility_id,reason,")
+
+
+@posix_only
+def test_a_link_to_a_file_is_replaced_by_the_new_file(tmp_path: Path) -> None:
+    other, link = tmp_path / "other", tmp_path / "link"
+    other.write_text("kept")
+    link.symlink_to(other)
+    run(_mixed_input(tmp_path), tmp_path / "out", summary_json=link)
+    assert not link.is_symlink()
+    assert other.read_text() == "kept"
+    assert read_text(link).endswith("}\n")
 
 
 # --- staged with the two outputs ---------------------------------------------------------------
@@ -440,7 +587,7 @@ def test_a_directory_in_the_way_of_a_new_file_keeps_everything(
 ) -> None:
     out = tmp_path / "out"
     (out / blocked).mkdir(parents=True)
-    with pytest.raises(IsADirectoryError):
+    with pytest.raises(InputError, match="not a regular file"):
         _run_all(_mixed_input(tmp_path), out)
     assert [p.name for p in out.iterdir()] == [blocked]
 

@@ -2,10 +2,10 @@
 
 import os
 from collections.abc import Iterator, Sequence
-from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 lazy import json
+lazy import unicodedata
 lazy from fractions import Fraction
 
 from balance_the_loan_books.allocator import Allocator, TieBreak
@@ -89,30 +89,49 @@ def validate_references(
 _INPUT_NAMES = ("banks.csv", "facilities.csv", "covenants.csv", "loans.csv")
 
 
-def _clashes(path: Path, other: Path) -> bool:
-    """True if writing ``path`` could overwrite ``other``, or needs ``other`` as a directory.
+def _folded(name: str) -> str:
+    """``name`` without differences of letter case or Unicode form."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
-    Symbolic links are followed. Paths differing only in letter case count as the same, since
-    they are one file on a case-insensitive file system and it may not exist yet.
+
+def _keys(path: Path) -> tuple[tuple[object, ...], tuple[object, ...]]:
+    """Where ``path`` leads, links followed: by name, and by what already exists of it.
+
+    The second key starts with the identity of the nearest existing file or directory, which
+    sees through hard links and other names for one directory, such as a volume alias.
     """
-    mine, theirs = os.path.realpath(path).casefold(), os.path.realpath(other).casefold()
-    if mine == theirs or mine.startswith(theirs + os.sep):
-        return True
-    with suppress(OSError):  # one of them does not exist
-        return path.samefile(other)  # hard links
-    return False
+    real = Path(os.path.realpath(path))
+    names = tuple(map(_folded, real.parts))
+    found = next((p for p in (real, *real.parents) if p.exists()), Path(real.anchor))
+    info = found.stat()
+    return names, ((info.st_dev, info.st_ino), *names[len(found.parts) :])
+
+
+def _clashes(path: Path, other: Path) -> bool:
+    """True if the two are one file, or one of them needs the other as a directory.
+
+    Names differing only in letter case or Unicode form count as the same, since they are one
+    file on some file systems and it may not exist yet.
+    """
+    return any(
+        mine[: len(theirs)] == theirs[: len(mine)]
+        for mine, theirs in zip(_keys(path), _keys(other), strict=True)
+    )
 
 
 def _check_extra_paths(extras: Sequence[tuple[str, Path | None]], used: list[Path]) -> None:
-    """Raise :class:`InputError` if an optional output would clash with another file of the run."""
+    """Raise :class:`InputError` if an optional output cannot be written without harm."""
     for flag, path in extras:
         if path is None:
             continue
         if path.name in ("", ".."):
             raise InputError(f"{flag} is not a file path: {path}")
+        # Renaming over a link to a directory, or a FIFO, would destroy it.
+        if path.exists() and not path.is_file():
+            raise InputError(f"{flag} exists and is not a regular file: {path}")
         for other in used:
             if _clashes(path, other):
-                raise InputError(f"{flag} {path} is the same file as, or inside, {other}")
+                raise InputError(f"{flag} {path} is the same file as, inside or above {other}")
         used.append(path)
 
 
@@ -135,8 +154,9 @@ def run(
 
     ``audit_file`` receives one row per loan saying why it was or was not funded, streamed like
     the assignments; ``summary_json`` receives the returned summary (`RunSummary.to_json`). Both
-    are replaced along with the two outputs. Either one naming an input, an output or the other
-    raises :class:`InputError` before anything is read or written.
+    are replaced along with the two outputs. :class:`InputError` is raised before anything is
+    read or written if either path exists and is not a regular file (links are followed), or
+    names an input, an output or the other, or a place inside or above one of them.
     """
     assignments_path = output_dir / "assignments.csv"
     yields_path = output_dir / "yields.csv"
