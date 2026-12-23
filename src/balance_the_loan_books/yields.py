@@ -51,13 +51,14 @@ def expected_yield(loan: Loan, facility_interest_rate: Decimal) -> Decimal:
     ``(1 - dl) * loan_rate * amount - dl * amount - facility_rate * amount``
     """
     with money_context():
-        amount = Decimal(loan.amount)
-        dl = loan.default_likelihood
-        return (
-            (_ONE - dl) * loan.interest_rate * amount
-            - dl * amount
-            - facility_interest_rate * amount
-        )
+        return yield_in_context(loan, facility_interest_rate)
+
+
+def yield_in_context(loan: Loan, facility_interest_rate: Decimal) -> Decimal:
+    """`expected_yield` for a caller already inside :func:`money_context`."""
+    amount = Decimal(loan.amount)
+    dl = loan.default_likelihood
+    return (_ONE - dl) * loan.interest_rate * amount - dl * amount - facility_interest_rate * amount
 
 
 def round_cents(value: Decimal) -> Cents:
