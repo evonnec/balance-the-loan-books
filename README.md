@@ -34,7 +34,9 @@ A hand-worked example is in [docs/worked-example.md](docs/worked-example.md).
 
 ## Quick start
 
-Requires Python 3.15 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Requires Python 3.15 and [uv](https://docs.astral.sh/uv/getting-started/installation/). The uv
+versions that work are set by `required-version` in `pyproject.toml`; with another one installed,
+run `uvx --from 'uv<that range>' uv <command>`, for example `uvx --from 'uv>=0.14,<0.15' uv sync`.
 
 ```
 uv sync

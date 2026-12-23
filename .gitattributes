@@ -1,0 +1,2 @@
+# Keep CSV bytes exactly as committed on every platform (inputs are CRLF, outputs LF).
+*.csv -text
