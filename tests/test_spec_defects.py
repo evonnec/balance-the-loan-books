@@ -624,7 +624,6 @@ def _tmp_files(directory: Path) -> list[str]:
     return [p.name for p in directory.iterdir() if p.name.endswith(".tmp")]
 
 
-@defect(5, "a failure computing yields must not replace assignments.csv on its own")
 def test_yields_failure_leaves_both_previous_files_untouched(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -682,12 +681,7 @@ def _fail_first_replace(monkeypatch: pytest.MonkeyPatch, fired: list[str]) -> No
 @pytest.mark.parametrize(
     "inject",
     [
-        pytest.param(
-            _fail_on_yields_rows,
-            id="writing_yields",
-            marks=defect(5, "a failure writing yields.csv must not replace assignments.csv"),
-        ),
-        # Passes today (nothing has been replaced yet): a regression guard for the fix.
+        pytest.param(_fail_on_yields_rows, id="writing_yields"),
         pytest.param(_fail_first_replace, id="first_replace"),
     ],
 )
@@ -716,10 +710,10 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file mode
 @pytest.mark.parametrize(
     "umask",
     [
-        0o077,  # owner-only is what the code produces today: a regression guard
-        pytest.param(0o022, marks=defect(5, "outputs honour the umask (0644 under 022)")),
-        pytest.param(0o002, marks=defect(5, "outputs honour the umask (0664 under 002)")),
-        pytest.param(0o000, marks=defect(5, "outputs honour the umask (0666 under 000)")),
+        0o077,
+        0o022,
+        0o002,
+        0o000,
     ],
 )
 def test_output_files_have_mode_0o666_minus_umask(tmp_path: Path, umask: int) -> None:

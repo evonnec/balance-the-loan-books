@@ -1,10 +1,11 @@
 """CSV reading and writing. Columns are always looked up by header name, never by position."""
 
+import errno
 import os
 import re
-import tempfile
+import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Protocol
@@ -306,21 +307,72 @@ class RowSink(Protocol):
     def writerows(self, rows: Iterable[Iterable[object]], /) -> object: ...
 
 
+_ASSIGNMENTS_HEADER = ("loan_id", "facility_id")
+_YIELDS_HEADER = ("facility_id", "expected_yield")
+
+
+def _create_temp(path: Path) -> tuple[int, Path]:
+    """Create a new hidden temp file beside ``path``; return its descriptor and name.
+
+    The mode is ``0o666`` less the umask, as for any new file (``tempfile.mkstemp`` forces
+    ``0o600``). The kernel applies the umask, so it is never read or changed here.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    for name in ("O_NOFOLLOW", "O_CLOEXEC", "O_BINARY"):  # none of these exists everywhere
+        flags |= getattr(os, name, 0)
+    for _ in range(100):
+        tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+        with suppress(FileExistsError):
+            return os.open(tmp, flags, 0o666), tmp
+    raise FileExistsError(errno.EEXIST, "cannot create a unique temp file", str(path))
+
+
 @contextmanager
-def _atomic_csv(path: Path, header: tuple[str, ...]) -> Iterator[RowSink]:
-    """Write a CSV to a temp file beside ``path`` and move it into place on success."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
+def _replacing() -> Iterator[list[tuple[Path, Path]]]:
+    """Move staged files into place, back to back, if the block succeeds.
+
+    Yields a list of ``(temp, destination)`` pairs for `_staged_csv` to fill. No destination is
+    touched unless every file was staged. Temp files still present on exit are removed.
+    """
+    staged: list[tuple[Path, Path]] = []
     try:
-        with os.fdopen(fd, "w", newline="", encoding="utf-8") as handle:
-            writer = csv.writer(handle, lineterminator="\n")
-            writer.writerow(header)
-            yield writer
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        yield staged
+        # Checked for all destinations first, so that one cannot fail after another was replaced.
+        for _, path in staged:
+            if path.is_dir(follow_symlinks=False):
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+        for tmp, path in staged:
+            tmp.replace(path)
+    finally:
+        for tmp, _ in staged:
+            with suppress(OSError):  # must not hide the original error or skip the other file
+                tmp.unlink(missing_ok=True)
+
+
+@contextmanager
+def _staged_csv(
+    path: Path, header: tuple[str, ...], staged: list[tuple[Path, Path]]
+) -> Iterator[RowSink]:
+    """Write a CSV to a temp file beside ``path``, synced to disk and closed on success."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = _create_temp(path)
+    staged.append((tmp, path))
+    with os.fdopen(fd, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        yield writer
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _write_assignment_rows(
+    writer: RowSink, assignments: Iterable[tuple[LoanId, FacilityId | None]]
+) -> int:
+    count = 0
+    for loan_id, facility_id in assignments:
+        writer.writerow((loan_id, "" if facility_id is None else facility_id))
+        count += 1
+    return count
 
 
 def write_assignments(path: Path, assignments: Iterable[tuple[LoanId, FacilityId | None]]) -> int:
@@ -328,14 +380,30 @@ def write_assignments(path: Path, assignments: Iterable[tuple[LoanId, FacilityId
 
     Unfunded loans get an empty ``facility_id``.
     """
-    count = 0
-    with _atomic_csv(path, ("loan_id", "facility_id")) as writer:
-        for loan_id, facility_id in assignments:
-            writer.writerow((loan_id, "" if facility_id is None else facility_id))
-            count += 1
-    return count
+    with _replacing() as staged, _staged_csv(path, _ASSIGNMENTS_HEADER, staged) as writer:
+        return _write_assignment_rows(writer, assignments)
 
 
 def write_yields(path: Path, yields: Iterable[tuple[FacilityId, Cents]]) -> None:
-    with _atomic_csv(path, ("facility_id", "expected_yield")) as writer:
+    with _replacing() as staged, _staged_csv(path, _YIELDS_HEADER, staged) as writer:
         writer.writerows(yields)
+
+
+def write_outputs(
+    assignments_path: Path,
+    assignments: Iterable[tuple[LoanId, FacilityId | None]],
+    yields_path: Path,
+    yields: Callable[[], Iterable[tuple[FacilityId, Cents]]],
+) -> None:
+    """Write both output files and replace the previous pair only once both are complete.
+
+    ``assignments`` is streamed as in `write_assignments`; ``yields`` is called after it is
+    exhausted. A failure before the first rename leaves both destinations untouched. The two
+    renames are not one atomic step: if the second fails, or the process dies between them,
+    ``assignments_path`` is new and ``yields_path`` is not.
+    """
+    with _replacing() as staged:
+        with _staged_csv(assignments_path, _ASSIGNMENTS_HEADER, staged) as writer:
+            _write_assignment_rows(writer, assignments)
+        with _staged_csv(yields_path, _YIELDS_HEADER, staged) as writer:
+            writer.writerows(yields())

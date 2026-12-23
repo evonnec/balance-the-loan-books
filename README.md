@@ -128,7 +128,7 @@ The problem statement leaves these open; each is covered by a test.
 | All money math is `Decimal` in the package's own 100-digit context, exact for any accepted input whatever the caller's `decimal` context; rounding is `ROUND_HALF_UP` to whole cents, once per facility on the exact sum. | No binary-float error; rounding per loan would accumulate error. Halves round away from zero, so `-0.5` becomes `-1`. |
 | `yields.csv` lists every facility, sorted by id, including id `0` and unused facilities. | A complete, stable report. |
 | Unfunded loans appear in `assignments.csv` with an empty `facility_id`. | Every input loan has exactly one output row. |
-| Each output file is written atomically (hidden temp file, then rename). | A failure never leaves a truncated file. The two files are replaced one after the other, so a failure while writing `yields.csv` can leave a new `assignments.csv` next to an old `yields.csv`. |
+| Both output files are written to hidden temp files and renamed into place only when both are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between the two renames, a mix of old and new results. |
 | Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
 | The CSV readers trim and upper-case state codes on both sides and reject anything but two ASCII letters. Objects built in code are compared exactly. | A lower-case `vt` must not slip past a ban on `VT`. |
 | A non-positive loan amount is rejected, by the reader and by `Allocator.assign` (`ValueError`). | A negative amount would add capacity to a facility. |
@@ -149,8 +149,8 @@ src/balance_the_loan_books/
 
 Data flow: `run` reads banks, facilities and covenant rows eagerly, validates references,
 builds one `Allocator`, then pulls loans from the lazy `iter_loans` reader. Each decision is
-passed to the writer as it is made and streamed into a hidden temp file; `assignments.csv` appears
-when the stream ends, and `yields.csv` is written after it.
+passed to the writer as it is made and streamed into a hidden temp file. When the stream ends the
+yields are written to a second temp file, and then both are renamed into place.
 
 ### Adding a covenant type
 
@@ -194,9 +194,21 @@ in the same process uses the defaults.
 ### Streaming and atomic writes
 
 Loans are read one row at a time and decisions are written as they are made, so the program never
-holds the loan list. Each output file is written to a temp file next to its destination and moved
-into place only on success; an error mid-stream (for example a malformed row late in
-`loans.csv`) leaves any previous output untouched and removes the temp file.
+holds the loan list. Each output is written to a hidden temp file (`.<name>.*.tmp`) next to its
+destination. Only when both are complete and `fsync`ed are they renamed over the previous files,
+`assignments.csv` first. The guarantee:
+
+- A failure or interrupt before the first rename (for example a malformed row late in `loans.csv`,
+  a full disk, or a directory in the place of either output) leaves both previous files untouched.
+- Each file is replaced atomically, so it is wholly old or wholly new.
+- The pair is not atomic. If the second rename fails, or the process is killed between the two,
+  the new `assignments.csv` sits next to the old `yields.csv`. Fix the
+  cause and rerun to get a matching pair.
+- Temp files are removed on failure. A process that is killed or interrupted at the wrong moment, or
+  whose output directory becomes unwritable, can leave them behind; they are safe to delete.
+- The directory itself is not `fsync`ed, so a power loss just after a run can undo a rename.
+
+New output files get mode `0o666` less the umask; the mode of a replaced file is not carried over.
 
 ### Complexity
 
