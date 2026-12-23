@@ -76,7 +76,7 @@ Give either `dataset_dir` or both `--input-dir` and `--output-dir`. A one-line s
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | Bad input (missing file or column, repeated or badly quoted column name, unparseable or out-of-range value, duplicate bank or facility id, dangling or mismatched reference) or an I/O error. The message on stderr starts with `error:` and, for row problems, names `path, line N`. |
+| 1 | Bad input (missing file or column, repeated or badly quoted column name, unparseable or out-of-range value, duplicate bank or facility id, dangling or mismatched reference) or an I/O error. The message on stderr starts with `error:` and, for row problems, names `path, line N`. A duplicate facility id and a reference to an unknown bank or facility name only the ids. |
 | 2 | Usage error (argparse). |
 
 ## Input and output formats
@@ -85,8 +85,8 @@ Columns are looked up by header name, so column order in the files does not matt
 columns are ignored. The orders below are those of the bundled files.
 
 Inputs are UTF-8, with or without a byte order mark (as in Excel's "CSV UTF-8" export).
-Whitespace around header names is ignored. A header name may not repeat, although blank ones
-(from trailing commas) may. A quoted header name may not have spaces between its quotes and
+Whitespace around header names is ignored. A header name may not repeat, even with invisible
+characters added, although blank ones (from trailing commas) may. A quoted header name may not have spaces between its quotes and
 the commas around it.
 
 | File | Columns | Notes |
@@ -211,8 +211,8 @@ With F facilities, C covenant rows, k covenants per facility and N loans:
 
 | Data set | Loans | Funded | Outcome |
 | --- | --- | --- | --- |
-| `data/small` | 3 | 3 | Output equals the committed reference exactly (`1,1 / 2,2 / 3,1`; yields 16375 and 3504). |
-| `data/large` | 425 | 424 | Default (`lowest-id`) output equals the committed files in `data/large/output`. Loan 425 is unfunded. |
+| `data/small` | 3 | 3 | Output equals the committed reference, which predates this program and matches the [hand-worked example](docs/worked-example.md), exactly (`1,1 / 2,2 / 3,1`; yields 16375 and 3504). |
+| `data/large` | 425 | 424 | Default (`lowest-id`) output equals the committed files in `data/large/output`. Those are a snapshot of this program's own output, verified by the independent checker in `tests/checker.py`. Loan 425 is unfunded. |
 
 ### Tie-break among equal rates
 

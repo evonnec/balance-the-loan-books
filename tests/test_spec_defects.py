@@ -564,6 +564,51 @@ def test_repeated_ignored_column_is_rejected_with_its_name_escaped(
     assert err.endswith(f"line 1: duplicate column: {name.decode()!r}\n")
 
 
+@pytest.mark.parametrize(
+    "invisible",
+    ["\u200b", "\u00ad", "\0", "\ufeff", " \u200b", "\u034f", "\ufe0f", "\u3164", "\u2800"],
+    ids=["zwsp", "shy", "nul", "bom", "space_zwsp", "joiner", "variation", "filler", "braille"],
+)
+def test_column_repeated_with_an_invisible_character_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], invisible: str
+) -> None:
+    input_dir = small_input(tmp_path)
+    _with_extra_columns(input_dir, f"amount{invisible}".encode())
+    code, err = run_cli(input_dir, capsys)
+    assert code == 1
+    assert err.endswith(f"line 1: duplicate column: {f'amount{invisible}'!r}\n")
+
+
+def test_invisible_character_before_a_quoted_header_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    _with_extra_columns(input_dir, '\u200b"amount"'.encode())
+    code, err = run_cli(input_dir, capsys)
+    assert code == 1
+    assert "line 1: space before a quoted header" in err
+
+
+def test_required_column_with_an_invisible_character_is_reported_as_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    header = rows_of(input_dir, "loans.csv")[0].replace(b"amount", "amount\u200b".encode())
+    replace_line(input_dir / "loans.csv", 1, header)
+    code, err = run_cli(input_dir, capsys)
+    assert code == 1
+    assert "missing column(s): amount; found:" in err
+    assert r"amount\u200b" in err
+
+
+def test_columns_that_differ_visibly_are_not_duplicates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    _with_extra_columns(input_dir, "amount €".encode(), "amóunt".encode(), b'"""note"""')
+    _assert_small_reference(input_dir, capsys)
+
+
 def test_header_names_are_case_sensitive(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
