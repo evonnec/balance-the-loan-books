@@ -2,8 +2,9 @@
 
 To add a new kind of covenant, subclass :class:`Covenant`, write a builder function that turns a
 :class:`~balance_the_loan_books.models.CovenantRow` into an instance (or ``None`` when the row
-does not use that kind), and pass it with the defaults as ``builders=(*DEFAULT_BUILDERS, builder)``
-to :class:`~balance_the_loan_books.allocator.Allocator` or
+does not use that kind), wrap it in a :class:`ColumnBuilder` naming the CSV columns it reads, and
+pass it with the defaults as ``builders=(*DEFAULT_BUILDERS, builder)`` to
+:class:`~balance_the_loan_books.allocator.Allocator` or
 :func:`~balance_the_loan_books.pipeline.run`. There is no global registry to mutate.
 """
 
@@ -50,6 +51,34 @@ class BannedState(Covenant):
 
 
 type CovenantBuilder = Callable[[CovenantRow], Covenant | None]
+"""Turns a row into one covenant, or ``None`` when the row does not use that kind.
+
+A builder must be pure: it is called more than once per row (once to validate the file, then once
+for each facility the row applies to), so it must return an equal result every time and have no
+side effects. A plain function declares no columns; see `ColumnBuilder`.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ColumnBuilder:
+    """A builder together with the ``covenants.csv`` columns it reads.
+
+    The reader rejects a column that no builder declares, so that a misspelt header cannot
+    silently drop restrictions. It also rejects a filled cell unless a builder declaring its
+    column returns a covenant for that row. Columns are checked per builder, not one by one: a
+    builder that declares two columns and uses only one of them is not detected.
+
+    ``build`` raises :class:`ValueError` to reject a cell. It finds ``max_default_likelihood`` and
+    ``banned_state`` on the row's fields of those names (as ``bank_id`` and ``facility_id`` are),
+    never in ``row.extra``, which holds only the other columns. Replacing a built-in therefore
+    takes a ``ColumnBuilder`` declaring its column: a plain function declares none.
+    """
+
+    columns: tuple[str, ...]
+    build: CovenantBuilder
+
+    def __call__(self, row: CovenantRow) -> Covenant | None:
+        return self.build(row)
 
 
 def _max_default_likelihood(row: CovenantRow) -> Covenant | None:
@@ -64,7 +93,10 @@ def _banned_state(row: CovenantRow) -> Covenant | None:
     return BannedState(row.banned_state)
 
 
-DEFAULT_BUILDERS: tuple[CovenantBuilder, ...] = (_max_default_likelihood, _banned_state)
+DEFAULT_BUILDERS: tuple[CovenantBuilder, ...] = (
+    ColumnBuilder(("max_default_likelihood",), _max_default_likelihood),
+    ColumnBuilder(("banned_state",), _banned_state),
+)
 """The built-in builders, consulted for every covenant row unless others are injected."""
 
 COVENANT_BUILDERS = DEFAULT_BUILDERS

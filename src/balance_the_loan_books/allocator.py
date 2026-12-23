@@ -1,9 +1,10 @@
 """The streaming assignment engine."""
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
+from typing import Self
 
 from balance_the_loan_books.covenants import (
     DEFAULT_BUILDERS,
@@ -49,8 +50,9 @@ class Allocator:
 
     Facilities are tried in ascending interest rate order; equal rates are ordered by
     ``tie_break`` (default :attr:`TieBreak.LOWEST_ID`, which does not depend on the order of
-    ``facilities``). Covenant rows are turned into covenants by ``builders``. A loan only fits when
-    ``loan.amount`` is at most the facility's remaining capacity.
+    ``facilities``). Covenant rows are turned into covenants by ``builders``, which must be the
+    ones the rows were read with; `from_covenants` takes covenants already built. A loan only fits
+    when ``loan.amount`` is at most the facility's remaining capacity.
     """
 
     def __init__(
@@ -61,12 +63,54 @@ class Allocator:
         tie_break: TieBreak = TieBreak.LOWEST_ID,
         builders: Sequence[CovenantBuilder] = DEFAULT_BUILDERS,
     ):
+        self._set_up(
+            facilities, lambda f: covenants_for_facility(f, covenant_rows, builders), tie_break
+        )
+
+    @classmethod
+    def from_covenants(
+        cls,
+        facilities: Iterable[Facility],
+        covenants: Mapping[FacilityId, Sequence[Covenant]],
+        *,
+        tie_break: TieBreak = TieBreak.LOWEST_ID,
+    ) -> Self:
+        """Build an allocator from covenants keyed by facility id, without covenant rows.
+
+        A facility with no entry is unrestricted. Each entry is copied, and ``__init__`` is not
+        called. Raises :class:`ValueError` for a repeated facility id or for an entry that names
+        none of ``facilities``, since its restrictions would otherwise be lost, and
+        :class:`TypeError` for an entry that is not a sequence (an iterator shared between
+        facilities would leave all but the first unrestricted).
+        """
+        facilities = tuple(facilities)
+        ids: set[FacilityId] = set()
+        for facility in facilities:
+            if facility.id in ids:
+                raise ValueError(f"duplicate facility id: {facility.id}")
+            ids.add(facility.id)
+        unknown = covenants.keys() - ids
+        if unknown:
+            # By repr, since keys of the wrong type need not be comparable with each other.
+            raise ValueError(f"covenants for unknown facilities: {sorted(unknown, key=repr)}")
+        copied: dict[FacilityId, tuple[Covenant, ...]] = {}
+        for facility_id, entry in covenants.items():
+            if not isinstance(entry, Sequence):
+                raise TypeError(f"covenants for facility {facility_id} must be a sequence")
+            copied[facility_id] = tuple(entry)
+        allocator = cls.__new__(cls)
+        allocator._set_up(facilities, lambda f: copied.get(f.id, ()), tie_break)
+        return allocator
+
+    def _set_up(
+        self,
+        facilities: Iterable[Facility],
+        covenants_of: Callable[[Facility], tuple[Covenant, ...]],
+        tie_break: TieBreak,
+    ) -> None:
         # sorted() is stable, so FILE_ORDER only needs the interest rate as its key.
         ordered = sorted(facilities, key=_SORT_KEYS[TieBreak(tie_break)])
-        self._states = [
-            _FacilityState(f, covenants_for_facility(f, covenant_rows, builders), f.amount)
-            for f in ordered
-        ]
+        self._states = [_FacilityState(f, covenants_of(f), f.amount) for f in ordered]
 
     def assign(self, loan: Loan) -> FacilityId | None:
         """Assign ``loan`` and return its facility id, or ``None`` if no facility can take it.

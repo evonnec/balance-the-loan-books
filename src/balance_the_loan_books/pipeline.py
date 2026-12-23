@@ -54,7 +54,8 @@ def run(
     Loans are read lazily and each assignment is written as soon as it is decided; yields are
     computed once the stream ends. Neither previous file is replaced until both new ones are
     complete (see :func:`~balance_the_loan_books.io.write_outputs`). ``tie_break`` and ``builders``
-    are passed to :class:`~balance_the_loan_books.allocator.Allocator`.
+    are passed to :class:`~balance_the_loan_books.allocator.Allocator`; ``builders`` also
+    decides which columns ``covenants.csv`` may have.
     """
     banks = read_banks(input_dir / "banks.csv")
     facilities = read_facilities(input_dir / "facilities.csv")
@@ -62,7 +63,7 @@ def run(
     # Facilities are checked first so that each facility id names exactly one bank.
     validate_references(facilities, [], bank_ids)
     covenant_rows = read_covenants(
-        input_dir / "covenants.csv", {f.id: f.bank_id for f in facilities}
+        input_dir / "covenants.csv", {f.id: f.bank_id for f in facilities}, builders
     )
     validate_references(facilities, covenant_rows, bank_ids)
     allocator = Allocator(facilities, covenant_rows, tie_break=tie_break, builders=builders)

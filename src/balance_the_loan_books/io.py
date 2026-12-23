@@ -4,13 +4,18 @@ import errno
 import os
 import re
 import secrets
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Protocol
 lazy import csv
 
+from balance_the_loan_books.covenants import (
+    DEFAULT_BUILDERS,
+    ColumnBuilder,
+    CovenantBuilder,
+)
 from balance_the_loan_books.models import (
     Bank,
     BankId,
@@ -160,7 +165,13 @@ def _visible(text: str) -> str:
     return _BLANK_BUT_PRINTABLE.sub("", printable).strip()
 
 
-def _header_names(path: Path, line: int, fields: list[str], required: tuple[str, ...]) -> list[str]:
+def _header_names(
+    path: Path,
+    line: int,
+    fields: list[str],
+    required: tuple[str, ...],
+    known: tuple[str, ...] | None,
+) -> list[str]:
     """Return the header names, stripped, after checking them.
 
     Blank names (as left by trailing commas) name no column, so they may repeat. Names that
@@ -181,15 +192,25 @@ def _header_names(path: Path, line: int, fields: list[str], required: tuple[str,
     missing = [name for name in required if name not in names]
     if missing:
         raise InputError(f"{path}: missing column(s): {', '.join(missing)}; found: {_shown(names)}")
+    if known is not None:
+        unknown = [name for name in names if name and name not in known]
+        if unknown:
+            raise InputError(
+                f"{path}: unknown column(s): {_shown(unknown)}; known: {', '.join(known)}"
+            )
     return names
 
 
-def _rows(path: Path, required: tuple[str, ...]) -> Iterator[tuple[int, dict[str, str]]]:
+def _rows(
+    path: Path, required: tuple[str, ...], known: tuple[str, ...] | None
+) -> Iterator[tuple[int, dict[str, str]]]:
     """Yield ``(line_number, row)`` for each data row, checking the header first.
 
     A leading byte order mark is ignored. Rows whose field count differs from the header's,
     undecodable bytes, oversized fields and bad or unclosed quoting are reported as `InputError`
     with the offending line.
+
+    With ``known``, any other column name is rejected, and so is a value under a blank name.
     """
     try:
         handle = path.open(newline="", encoding="utf-8-sig")
@@ -199,7 +220,7 @@ def _rows(path: Path, required: tuple[str, ...]) -> Iterator[tuple[int, dict[str
         records = _records_with_start_line(path, handle)
         try:
             header_line, header_fields = next(records, (1, []))
-            header = _header_names(path, header_line, header_fields, required)
+            header = _header_names(path, header_line, header_fields, required, known)
             width = len(header)
             for line, fields in records:
                 if not fields:
@@ -208,15 +229,22 @@ def _rows(path: Path, required: tuple[str, ...]) -> Iterator[tuple[int, dict[str
                     raise InputError(
                         f"{path}, line {line}: expected {width} fields, found {len(fields)}"
                     )
+                if known is not None and any(
+                    not name and value.strip() for name, value in zip(header, fields, strict=True)
+                ):
+                    raise InputError(f"{path}, line {line}: value in a column with no name")
                 yield line, dict(zip(header, fields, strict=True))
         except UnicodeDecodeError:
             raise InputError(f"{path}, line {_undecodable_line(path)}: not valid UTF-8") from None
 
 
 def _records[R](
-    path: Path, required: tuple[str, ...], build: Callable[[dict[str, str]], R]
+    path: Path,
+    required: tuple[str, ...],
+    build: Callable[[dict[str, str]], R],
+    known: tuple[str, ...] | None = None,
 ) -> Iterator[R]:
-    for line, row in _rows(path, required):
+    for line, row in _rows(path, required, known):
         try:
             yield build(row)
         except (ValueError, TypeError, KeyError, ArithmeticError) as error:
@@ -252,26 +280,64 @@ def read_facilities(path: Path) -> list[Facility]:
 
 
 def read_covenants(
-    path: Path, facility_banks: Mapping[FacilityId, BankId] | None = None
+    path: Path,
+    facility_banks: Mapping[FacilityId, BankId] | None = None,
+    builders: Sequence[CovenantBuilder] = DEFAULT_BUILDERS,
 ) -> list[CovenantRow]:
-    """Read ``covenants.csv``; every row must carry at least one restriction.
+    """Read ``covenants.csv``; every row must yield at least one covenant from ``builders``.
+
+    Every filled cell, apart from ``bank_id`` and ``facility_id``, must be in a column that a
+    `ColumnBuilder` which returned a covenant for the row declares. Builders must be pure (see
+    `CovenantBuilder`); an `Allocator` given these rows needs the same ``builders``.
+
+    Only ``bank_id`` is required. The other columns allowed are ``facility_id`` and those that
+    the `ColumnBuilder`s among ``builders`` declare; any other name is rejected.
 
     With ``facility_banks`` (facility id to bank id), a row naming one of those facilities must
     also name its bank.
     """
+    columns = tuple(
+        dict.fromkeys(
+            column
+            for builder in builders
+            if isinstance(builder, ColumnBuilder)
+            for column in builder.columns
+        )
+    )
+    fields = ("bank_id", "facility_id", "max_default_likelihood", "banned_state")
 
     def build(r: dict[str, str]) -> CovenantRow:
         row = CovenantRow(
             bank_id=_parse_int(r["bank_id"]),
-            facility_id=_optional(r["facility_id"], _parse_int),
+            facility_id=_optional(r.get("facility_id"), _parse_int),
             max_default_likelihood=_optional(
-                r["max_default_likelihood"],
+                r.get("max_default_likelihood"),
                 lambda text: _parse_bounded(text, "max_default_likelihood", 1),
             ),
-            banned_state=_optional(r["banned_state"], _parse_state),
+            banned_state=_optional(r.get("banned_state"), _parse_state),
+            extra={
+                name: value
+                for name, value in r.items()
+                if name and name not in fields and value.strip()
+            },
         )
-        if row.max_default_likelihood is None and row.banned_state is None:
-            raise ValueError("covenant has neither max_default_likelihood nor banned_state")
+        built = [(builder, builder(row)) for builder in builders]
+        used = {
+            column
+            for builder, covenant in built
+            if isinstance(builder, ColumnBuilder) and covenant is not None
+            for column in builder.columns
+        }
+        ignored = [
+            name
+            for name in columns
+            # The key columns are not restrictions, even if a builder declares them too.
+            if name not in used | {"bank_id", "facility_id"} and r.get(name, "").strip()
+        ]
+        if ignored:
+            raise ValueError(f"no builder made a covenant from column(s): {', '.join(ignored)}")
+        if all(covenant is None for _, covenant in built):
+            raise ValueError(f"covenant row has no restriction; columns: {', '.join(columns)}")
         if facility_banks is not None and row.facility_id is not None:
             owner = facility_banks.get(row.facility_id)
             if owner is not None and owner != row.bank_id:
@@ -280,9 +346,8 @@ def read_covenants(
                 )
         return row
 
-    return list(
-        _records(path, ("bank_id", "facility_id", "max_default_likelihood", "banned_state"), build)
-    )
+    known = ("bank_id", "facility_id", *columns)
+    return list(_records(path, ("bank_id",), build, known))
 
 
 def iter_loans(path: Path) -> Iterator[Loan]:
