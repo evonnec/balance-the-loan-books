@@ -50,7 +50,8 @@ class CovenantRow:
     state); each one becomes its own covenant.
 
     ``extra`` holds the raw text of any other column, by header name, for custom builders; it is
-    read-only, and blank cells are left out.
+    read-only, and blank cells are left out. The columns that have a field of their own here are
+    never in it.
     """
 
     bank_id: BankId

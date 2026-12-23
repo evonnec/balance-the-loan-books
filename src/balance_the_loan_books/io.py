@@ -15,7 +15,6 @@ from balance_the_loan_books.covenants import (
     DEFAULT_BUILDERS,
     ColumnBuilder,
     CovenantBuilder,
-    build_covenants,
 )
 from balance_the_loan_books.models import (
     Bank,
@@ -49,6 +48,12 @@ _MAX_SHOWN = 200
 
 _INTEGER = re.compile(r"[+-]?[0-9]+")
 _STATE = re.compile(r"[A-Za-z]{2}")
+_BLANK_BUT_PRINTABLE = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    r"\U000e0100-\U000e01ef]"
+)
+"""Characters that show nothing although ``str.isprintable`` accepts them: fillers, variation
+selectors and the blank Braille pattern."""
 
 
 def _parse_decimal(text: str) -> Decimal:
@@ -155,6 +160,12 @@ def _shown(value: object) -> str:
     return text if len(text) <= _MAX_SHOWN else f"{text[:_MAX_SHOWN]}..."
 
 
+def _visible(text: str) -> str:
+    """``text`` as a reader sees it: without invisible characters or surrounding spaces."""
+    printable = "".join(char for char in text if char.isprintable())
+    return _BLANK_BUT_PRINTABLE.sub("", printable).strip()
+
+
 def _header_names(
     path: Path,
     line: int,
@@ -171,10 +182,10 @@ def _header_names(
     names = [field.strip() for field in fields]
     seen: set[str] = set()
     for field, name in zip(fields, names, strict=True):
+        visible = _visible(name)
         # csv reads a quote after a space literally, so a comma inside it would split the name.
-        if field != field.lstrip() and name.startswith('"'):
+        if visible.startswith('"') and not field.startswith('"'):
             raise InputError(f"{path}, line {line}: space before a quoted header: {_shown(field)}")
-        visible = "".join(char for char in name if char.isprintable()).strip()
         if visible in seen:
             raise InputError(f"{path}, line {line}: duplicate column: {_shown(name)}")
         if visible:
@@ -276,6 +287,10 @@ def read_covenants(
 ) -> list[CovenantRow]:
     """Read ``covenants.csv``; every row must yield at least one covenant from ``builders``.
 
+    Every filled cell, apart from ``bank_id`` and ``facility_id``, must be in a column that a
+    `ColumnBuilder` which returned a covenant for the row declares. Builders must be pure (see
+    `CovenantBuilder`); an `Allocator` given these rows needs the same ``builders``.
+
     Only ``bank_id`` is required. The other columns allowed are ``facility_id`` and those that
     the `ColumnBuilder`s among ``builders`` declare; any other name is rejected.
 
@@ -307,7 +322,22 @@ def read_covenants(
                 if name and name not in fields and value.strip()
             },
         )
-        if not build_covenants(row, builders):
+        built = [(builder, builder(row)) for builder in builders]
+        used = {
+            column
+            for builder, covenant in built
+            if isinstance(builder, ColumnBuilder) and covenant is not None
+            for column in builder.columns
+        }
+        ignored = [
+            name
+            for name in columns
+            # The key columns are not restrictions, even if a builder declares them too.
+            if name not in used | {"bank_id", "facility_id"} and r.get(name, "").strip()
+        ]
+        if ignored:
+            raise ValueError(f"no builder made a covenant from column(s): {', '.join(ignored)}")
+        if all(covenant is None for _, covenant in built):
             raise ValueError(f"covenant row has no restriction; columns: {', '.join(columns)}")
         if facility_banks is not None and row.facility_id is not None:
             owner = facility_banks.get(row.facility_id)

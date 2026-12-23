@@ -110,7 +110,7 @@ the commas around it.
 | --- | --- | --- |
 | `input/banks.csv` | `id,name` | `id` is unique. |
 | `input/facilities.csv` | `amount,interest_rate,id,bank_id` | `amount` is capacity in cents, 0 or more; `61104.0` is accepted, `61104.5` is rejected. `id` is unique. |
-| `input/covenants.csv` | `facility_id,max_default_likelihood,bank_id,banned_state` | Only the `bank_id` column is required. `facility_id` may be blank or absent; each row needs at least one restriction. A `facility_id` must belong to the row's `bank_id`. |
+| `input/covenants.csv` | `facility_id,max_default_likelihood,bank_id,banned_state` | Only the `bank_id` column is required. `facility_id` may be blank or absent; each row needs at least one restriction, and every filled restriction cell must produce one. A `facility_id` must belong to the row's `bank_id`. |
 | `input/loans.csv` | `interest_rate,amount,id,default_likelihood,state` | `amount` in whole cents, above 0. `id` uniqueness is the caller's job (see below). |
 | `output/assignments.csv` | `loan_id,facility_id` | One row per loan, in input order; `facility_id` is empty when unfunded. |
 | `output/yields.csv` | `facility_id,expected_yield` | One row per facility, sorted by id, including those that funded nothing (`0`). Whole cents. |
@@ -178,11 +178,12 @@ The problem statement leaves these open; each is covered by a test.
 | A covenant row with a blank `facility_id` binds the whole bank. | That is what the blank means. |
 | A row with both a likelihood and a state is two covenants. | Both restrictions must hold. |
 | `covenants.csv` may only have `bank_id`, `facility_id` and columns a builder declares. | Restriction columns are optional, so ignoring a misspelt one (`banned_sate`, `facilty_id`) would drop or widen covenants and still exit 0. |
+| A filled restriction cell from which no builder declaring its column makes a covenant is an error. | Another restriction in the row would otherwise hide that the cell was ignored. |
 | All money math is `Decimal` in the package's own 100-digit context, exact for any accepted input whatever the caller's `decimal` context; rounding is `ROUND_HALF_UP` to whole cents, once per facility on the exact sum. | No binary-float error; rounding per loan would accumulate error. Halves round away from zero, so `-0.5` becomes `-1`. |
 | `yields.csv` lists every facility, sorted by id, including id `0` and unused facilities. | A complete, stable report. |
 | Unfunded loans appear in `assignments.csv` with an empty `facility_id`. | Every input loan has exactly one output row. |
-| All output files are written to hidden temp files and renamed into place only when all are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between the two renames, a mix of old and new results. |
-| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, an unknown column in `covenants.csv` or a value under a blank one, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
+| All output files are written to hidden temp files and renamed into place only when all are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between two renames, a mix of old and new results. |
+| Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, an unknown column in `covenants.csv` or a value under a blank one, a covenant row with no restriction or with a filled cell that no builder uses, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
 | The CSV readers trim and upper-case state codes on both sides and reject anything but two ASCII letters. Objects built in code are compared exactly. | A lower-case `vt` must not slip past a ban on `VT`. |
 | A non-positive loan amount is rejected, by the reader and by `Allocator.assign` (`ValueError`). | A negative amount would add capacity to a facility. |
 | Duplicate loan ids are not detected; keeping them unique is the caller's responsibility. A repeated id is processed as a separate loan and gets its own output row. | Detecting them needs a set of seen ids, O(N) memory, and loans are streamed. |
@@ -231,19 +232,36 @@ class MinAmount(Covenant):
 
 def build_min_amount(row: CovenantRow) -> Covenant | None:
     text = row.extra.get("min_amount")  # absent when the column or the cell is blank
-    return None if text is None else MinAmount(int(text))
+    if text is None:
+        return None
+    minimum = int(text)
+    if minimum <= 0:
+        raise ValueError(f"min_amount must be positive: {text!r}")
+    return MinAmount(minimum)
 
 
 min_amount = ColumnBuilder(("min_amount",), build_min_amount)
 run(input_dir, output_dir, builders=(*DEFAULT_BUILDERS, min_amount))
 ```
 
-- `row.extra` holds the raw cell text, so the builder parses and validates it. Raise `ValueError`
-  to reject a cell; the reader reports it with the file and line.
+- `row.extra` holds the raw cell text of custom columns, so the builder parses and validates it.
+  Raise `ValueError` to reject a cell; the reader reports it with the file and line.
+- `bank_id`, `facility_id`, `max_default_likelihood` and `banned_state` are parsed onto the row's
+  own fields of those names and are never in `extra`.
 - A column that no builder declares is an error, and so is a row that no builder turns into a
-  covenant.
+  covenant, or a filled cell unless a builder declaring its column returns a covenant for that
+  row. This is checked per builder: one that declares two columns and uses only one of them is not
+  detected.
+- A plain function works as a builder but declares no columns. To replace a built-in, wrap the
+  replacement in a `ColumnBuilder` that declares the built-in's column.
+- Builders must be pure. Each is called more than once per row (to validate the file, then once
+  for each facility the row applies to), so it must give an equal result every time and have no
+  side effects.
+- An `Allocator` given rows needs the same `builders` that `read_covenants` was given; `run` does
+  this itself.
 - Code that already has covenants, and no rows, can use
-  `Allocator.from_covenants(facilities, {facility_id: [covenant, ...]})`.
+  `Allocator.from_covenants(facilities, {facility_id: [covenant, ...]})`. Each entry must be a
+  sequence.
 
 ### Streaming and atomic writes
 
@@ -258,8 +276,9 @@ file, `yields.csv`, summary JSON. The guarantee:
 - Each file is replaced atomically, so it is wholly old or wholly new.
 - The set is not atomic. If a later rename fails, or the process is killed between two, the files
   renamed so far are new and the rest are old: for example a new `assignments.csv` next to an old
-  `yields.csv`. Rerun to get a matching set.
-- Temp files are removed on failure, but a killed process can leave them behind.
+  `yields.csv`. Fix the cause and rerun to get a matching set.
+- Temp files are removed on failure. A process that is killed or interrupted at the wrong moment, or
+  whose output directory becomes unwritable, can leave them behind; they are safe to delete.
 - The directory itself is not `fsync`ed, so a power loss just after a run can undo a rename.
 
 New output files get mode `0o666` less the umask; the mode of a replaced file is not carried over.
@@ -277,7 +296,7 @@ With F facilities, C covenant rows, k covenants per facility and N loans:
 
 | Data set | Loans | Funded | Outcome |
 | --- | --- | --- | --- |
-| `data/small` | 3 | 3 | Output equals the committed reference, which was worked by hand, exactly (`1,1 / 2,2 / 3,1`; yields 16375 and 3504). |
+| `data/small` | 3 | 3 | Output equals the committed reference, which predates this program and matches the [hand-worked example](docs/worked-example.md), exactly (`1,1 / 2,2 / 3,1`; yields 16375 and 3504). |
 | `data/large` | 425 | 424 | Default (`lowest-id`) output equals the committed files in `data/large/output`. Those are a snapshot of this program's own output, verified by the independent checker in `tests/checker.py`. Loan 425 is unfunded. |
 
 ### Tie-break among equal rates
