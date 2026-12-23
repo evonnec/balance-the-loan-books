@@ -48,7 +48,8 @@ _MAX_SHOWN = 200
 """The most characters of a header quoted back in an error message."""
 
 _INTEGER = re.compile(r"[+-]?[0-9]+")
-_STATE = re.compile(r"[A-Za-z]{2}")
+_PLAIN_AMOUNT_DIGITS = len(str(MAX_AMOUNT_CENTS)) - 1
+"""An unsigned integer of at most this many digits is below ``MAX_AMOUNT_CENTS``."""
 
 
 def _parse_decimal(text: str) -> Decimal:
@@ -65,6 +66,11 @@ def _parse_decimal(text: str) -> Decimal:
 
 
 def _parse_cents(text: str, *, allow_zero: bool) -> Cents:
+    # Fast path for the usual spelling; anything it does not accept is judged below.
+    if len(text) <= _PLAIN_AMOUNT_DIGITS and text.isascii() and text.isdigit():
+        cents = int(text)
+        if cents or allow_zero:
+            return cents
     value = _parse_decimal(text)
     # Range first: converting a value such as 1e999999999 to int would never finish.
     if value < 0 or (value == 0 and not allow_zero):
@@ -81,7 +87,9 @@ def _parse_bounded(text: str, name: str, maximum: int) -> Decimal:
     value = _parse_decimal(text)
     if not 0 <= value <= maximum:
         raise ValueError(f"{name} must be between 0 and {maximum}: {text!r}")
-    if -int(value.as_tuple().exponent) > MAX_DECIMAL_PLACES:
+    # Without an exponent there are fewer places than characters, so most need no count.
+    may_exceed = len(text) > MAX_DECIMAL_PLACES or "e" in text or "E" in text
+    if may_exceed and -int(value.as_tuple().exponent) > MAX_DECIMAL_PLACES:
         raise ValueError(f"{name} has more than {MAX_DECIMAL_PLACES} decimal places: {text!r}")
     return value
 
@@ -93,7 +101,7 @@ def _parse_rate(text: str) -> Decimal:
 def _parse_state(text: str) -> str:
     # Matched before upper-casing: upper() turns some non-ASCII letters into ASCII ones.
     state = text.strip()
-    if not _STATE.fullmatch(state):
+    if not (len(state) == 2 and state.isascii() and state.isalpha()):
         raise ValueError(f"state must be two letters A-Z: {text!r}")
     return state.upper()
 
@@ -101,7 +109,8 @@ def _parse_state(text: str) -> str:
 def _parse_int(text: str) -> int:
     stripped = text.strip()
     try:
-        if not text.isascii() or not _INTEGER.fullmatch(stripped):
+        # For ASCII text, isdigit() spares the pattern match on the unsigned integers.
+        if not text.isascii() or not (stripped.isdigit() or _INTEGER.fullmatch(stripped)):
             raise ValueError
         return int(stripped)  # raises ValueError past the interpreter's digit limit
     except ValueError:

@@ -273,6 +273,28 @@ With F facilities, C covenant rows, k covenants per facility and N loans:
 - memory: O(F·k + C), independent of N. A bank-wide covenant row is instantiated once per
   facility of that bank, so in the worst case k grows with C and memory is O(F·C).
 
+The constant per facility is kept small. When the allocator is built, each facility's built-in
+covenants (exactly `MaxDefaultLikelihood` and `BannedState`, not subclasses) become one maximum
+likelihood and one set of banned states, checked inline. Covenants from the first custom one
+onwards are asked through `Covenant.allows`, in order, so the extension point behaves as before.
+A facility with nothing left is no longer scanned. One with a small remainder still is, since a
+later loan in the stream may fit it.
+
+CPU time on an Apple M3 (macOS, arm64) with Python 3.15.1, best of several runs, with other work
+running on the machine; compare the two columns rather than the absolute figures:
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| `Allocator.assign`, 100,000 loans x 500 facilities | 2.09 s (48,000 loans/s) | 0.46 s (217,000 loans/s) |
+| End to end, 300,000 loans x 15 facilities | 2.57 s (117,000 loans/s) | 1.50 s (200,000 loans/s) |
+
+"Before" is the same program without the compiled checks and the reader shortcuts. Reproduce with:
+
+```
+uv run python benchmarks/bench_allocator.py
+uv run python benchmarks/bench_allocator.py --loans 300000 --facilities 15 --end-to-end
+```
+
 ## Results on the bundled data sets
 
 | Data set | Loans | Funded | Outcome |
@@ -319,6 +341,7 @@ uv run pytest                    # includes coverage, fails under 100%
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
+uv run python benchmarks/bench_allocator.py    # throughput; not part of the test suite
 uv build
 ```
 

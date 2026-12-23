@@ -8,8 +8,10 @@ from typing import Self
 
 from balance_the_loan_books.covenants import (
     DEFAULT_BUILDERS,
+    BannedState,
     Covenant,
     CovenantBuilder,
+    MaxDefaultLikelihood,
     covenants_for_facility,
 )
 from balance_the_loan_books.models import (
@@ -42,12 +44,46 @@ _SORT_KEYS: dict[TieBreak, Callable[[Facility], tuple[Decimal, int]]] = {
 }
 
 
-@dataclass(slots=True)
+def _compile(
+    covenants: tuple[Covenant, ...],
+) -> tuple[Decimal | None, frozenset[str], tuple[Covenant, ...]]:
+    """Split ``covenants`` into ``(lowest maximum likelihood, banned states, the rest)``.
+
+    Only the leading run of built-ins is folded into the first two, so a covenant that keeps
+    state is asked about exactly the same loans as if nothing were compiled. Exact types only: a
+    subclass may override ``allows``. Unusual field values (a NaN maximum, say) end the run too.
+    """
+    maxima: list[Decimal] = []
+    banned: set[str] = set()
+    compiled = 0
+    for covenant in covenants:
+        if (
+            type(covenant) is MaxDefaultLikelihood
+            and type(covenant.maximum) is Decimal
+            and not covenant.maximum.is_nan()
+        ):
+            maxima.append(covenant.maximum)
+        elif type(covenant) is BannedState and type(covenant.state) is str:
+            banned.add(covenant.state)
+        else:
+            break
+        compiled += 1
+    return min(maxima, default=None), frozenset(banned), covenants[compiled:]
+
+
+@dataclass(slots=True, eq=False)  # compared by identity, for removal from a list
 class _FacilityState:
     facility: Facility
     covenants: tuple[Covenant, ...]
     remaining: Cents
     total_yield: Decimal = field(default_factory=Decimal)
+    maximum: Decimal | None = field(init=False)
+    banned: frozenset[str] = field(init=False)
+    others: tuple[Covenant, ...] = field(init=False)
+    """The covenants that `_compile` left to be asked one at a time."""
+
+    def __post_init__(self) -> None:
+        self.maximum, self.banned, self.others = _compile(self.covenants)
 
     def accepts(self, loan: Loan) -> bool:
         return loan.amount <= self.remaining and all(c.allows(loan) for c in self.covenants)
@@ -105,6 +141,8 @@ class Allocator:
         # sorted() is stable, so FILE_ORDER only needs the interest rate as its key.
         ordered = sorted(facilities, key=_SORT_KEYS[TieBreak(tie_break)])
         self._states = [_FacilityState(f, covenants_of(f), f.amount) for f in ordered]
+        # Those that can still take a loan, in the same order: amounts are whole and positive.
+        self._open = [s for s in self._states if s.remaining > 0]
 
     def assign(self, loan: Loan) -> FacilityId | None:
         """Assign ``loan`` and return its facility id, or ``None`` if no facility can take it.
@@ -151,20 +189,43 @@ class Allocator:
         """Fund ``loan`` if possible; return the facility id and the loan's exact yield."""
         if loan.amount <= 0:
             raise ValueError(f"loan {loan.id}: amount must be positive, got {loan.amount}")
-        for state in self._states:
-            if state.accepts(loan):
-                state.remaining -= loan.amount
-                with money_context():
-                    value = yield_in_context(loan, state.facility.interest_rate)
-                    state.total_yield += value
-                return state.facility.id, value
+        state = self._first_accepting(loan)
+        if state is None:
+            return None
+        state.remaining -= loan.amount
+        if state.remaining == 0:
+            self._open.remove(state)
+        with money_context():
+            value = yield_in_context(loan, state.facility.interest_rate)
+            state.total_yield += value
+        return state.facility.id, value
+
+    def _first_accepting(self, loan: Loan) -> _FacilityState | None:
+        """The first open facility that accepts ``loan``.
+
+        The loop is `_FacilityState.accepts` with the compiled covenants written out inline.
+        """
+        likelihood = loan.default_likelihood
+        # Ordering a NaN signals, so which comparisons are made matters: take the plain path.
+        if type(likelihood) is Decimal and likelihood.is_nan():
+            return next((s for s in self._open if s.accepts(loan)), None)
+        amount = loan.amount
+        origin = loan.state
+        for state in self._open:
+            if (
+                amount <= state.remaining
+                and origin not in state.banned
+                and (state.maximum is None or likelihood <= state.maximum)
+                and (not state.others or all(c.allows(loan) for c in state.others))
+            ):
+                return state
         return None
 
     def _blocked_by(self, loan: Loan) -> tuple[str, ...] | None:
         """For an unfunded loan: the refusing covenant types, or ``None`` if nothing had room."""
         cheapest: Decimal | None = None
         names: set[str] = set()
-        for state in self._states:  # ascending interest rate
+        for state in self._open:  # ascending interest rate; a full one has no room
             rate = state.facility.interest_rate
             if cheapest is not None and rate != cheapest:
                 break
