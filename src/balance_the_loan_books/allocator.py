@@ -50,9 +50,9 @@ class Allocator:
 
     Facilities are tried in ascending interest rate order; equal rates are ordered by
     ``tie_break`` (default :attr:`TieBreak.LOWEST_ID`, which does not depend on the order of
-    ``facilities``). Covenant rows are turned into covenants by ``builders``; `from_covenants` takes
-    covenants already built. A loan only fits when ``loan.amount`` is at most the facility's
-    remaining capacity.
+    ``facilities``). Covenant rows are turned into covenants by ``builders``, which must be the
+    ones the rows were read with; `from_covenants` takes covenants already built. A loan only fits
+    when ``loan.amount`` is at most the facility's remaining capacity.
     """
 
     def __init__(
@@ -71,21 +71,35 @@ class Allocator:
     def from_covenants(
         cls,
         facilities: Iterable[Facility],
-        covenants: Mapping[FacilityId, Iterable[Covenant]],
+        covenants: Mapping[FacilityId, Sequence[Covenant]],
         *,
         tie_break: TieBreak = TieBreak.LOWEST_ID,
     ) -> Self:
         """Build an allocator from covenants keyed by facility id, without covenant rows.
 
-        A facility with no entry is unrestricted. Raises :class:`ValueError` for an entry that
-        names none of ``facilities``, since its restrictions would otherwise be lost.
+        A facility with no entry is unrestricted. Each entry is copied, and ``__init__`` is not
+        called. Raises :class:`ValueError` for a repeated facility id or for an entry that names
+        none of ``facilities``, since its restrictions would otherwise be lost, and
+        :class:`TypeError` for an entry that is not a sequence (an iterator shared between
+        facilities would leave all but the first unrestricted).
         """
         facilities = tuple(facilities)
-        unknown = covenants.keys() - {f.id for f in facilities}
+        ids: set[FacilityId] = set()
+        for facility in facilities:
+            if facility.id in ids:
+                raise ValueError(f"duplicate facility id: {facility.id}")
+            ids.add(facility.id)
+        unknown = covenants.keys() - ids
         if unknown:
-            raise ValueError(f"covenants for unknown facilities: {sorted(unknown)}")
+            # By repr, since keys of the wrong type need not be comparable with each other.
+            raise ValueError(f"covenants for unknown facilities: {sorted(unknown, key=repr)}")
+        copied: dict[FacilityId, tuple[Covenant, ...]] = {}
+        for facility_id, entry in covenants.items():
+            if not isinstance(entry, Sequence):
+                raise TypeError(f"covenants for facility {facility_id} must be a sequence")
+            copied[facility_id] = tuple(entry)
         allocator = cls.__new__(cls)
-        allocator._set_up(facilities, lambda f: tuple(covenants.get(f.id, ())), tie_break)
+        allocator._set_up(facilities, lambda f: copied.get(f.id, ()), tie_break)
         return allocator
 
     def _set_up(

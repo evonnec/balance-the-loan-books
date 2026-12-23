@@ -15,7 +15,6 @@ from balance_the_loan_books.covenants import (
     DEFAULT_BUILDERS,
     ColumnBuilder,
     CovenantBuilder,
-    build_covenants,
 )
 from balance_the_loan_books.models import (
     Bank,
@@ -275,6 +274,10 @@ def read_covenants(
 ) -> list[CovenantRow]:
     """Read ``covenants.csv``; every row must yield at least one covenant from ``builders``.
 
+    Every filled cell, apart from ``bank_id`` and ``facility_id``, must be in a column that a
+    `ColumnBuilder` which returned a covenant for the row declares. Builders must be pure (see
+    `CovenantBuilder`); an `Allocator` given these rows needs the same ``builders``.
+
     Only ``bank_id`` is required. The other columns allowed are ``facility_id`` and those that
     the `ColumnBuilder`s among ``builders`` declare; any other name is rejected.
 
@@ -306,7 +309,22 @@ def read_covenants(
                 if name and name not in fields and value.strip()
             },
         )
-        if not build_covenants(row, builders):
+        built = [(builder, builder(row)) for builder in builders]
+        used = {
+            column
+            for builder, covenant in built
+            if isinstance(builder, ColumnBuilder) and covenant is not None
+            for column in builder.columns
+        }
+        ignored = [
+            name
+            for name in columns
+            # The key columns are not restrictions, even if a builder declares them too.
+            if name not in used | {"bank_id", "facility_id"} and r.get(name, "").strip()
+        ]
+        if ignored:
+            raise ValueError(f"no builder made a covenant from column(s): {', '.join(ignored)}")
+        if all(covenant is None for _, covenant in built):
             raise ValueError(f"covenant row has no restriction; columns: {', '.join(columns)}")
         if facility_banks is not None and row.facility_id is not None:
             owner = facility_banks.get(row.facility_id)
