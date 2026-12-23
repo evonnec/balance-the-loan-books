@@ -81,7 +81,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.check-tag.outputs.sha }}
-      dist-artifact: ci-dist # "dist" is reserved for the files that get published
 
   build:
     name: Build and smoke-test release files
@@ -109,7 +108,7 @@ jobs:
       - name: Upload dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: release-dist # the CI jobs in this run upload "dist"
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -125,7 +124,7 @@ jobs:
       - name: Download dist
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          name: release-dist
           path: dist
       - name: Create GitHub Release
         env:
@@ -163,7 +162,7 @@ jobs:
       - name: Download dist
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          name: release-dist
           path: dist
       # No checkout here, so use the uv version the build job used.
       - name: Install uv

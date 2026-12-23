@@ -1,14 +1,9 @@
 name: CI
 
-# Job graph:
-#   lint, format, typecheck, test (parallel) -> build (wheel + sdist, smoke-tested, uploaded as "dist")
+# The jobs (lock, lint, format, type check, test, extra checks, build and the ci-ok gate) are in the
+# shared workflow evonnec/ci/.github/workflows/python-ci.yml. Only this repo's inputs are set here.
 # macOS is not tested here or in a release. macos-tests.yml does that, and runs only by hand.
 # Releases and PyPI publishing live only in release.yml, which calls this workflow to gate a tag.
-# uv: the version range is set by `required-version` in pyproject.toml, which setup-uv reads.
-#
-# Python: no job passes `python-version` to setup-uv. uv reads `.python-version` itself and
-# downloads a managed CPython if the runner lacks it. Passing `python-version` would export
-# UV_PYTHON and override `.python-version`.
 
 on:
   push:
@@ -21,14 +16,11 @@ on:
       ref:
         description: "Commit to check out (default: the triggering ref)"
         type: string
-      dist-artifact:
-        description: "Name of the uploaded dist artifact, unique within the caller's run"
-        type: string
 
-# In a called run the github context is the caller's, so `inputs.ref` marks it and the run ID keeps
-# its group to itself: it can neither cancel nor queue behind another run.
+# One group per PR and one per commit on main. In a called run the github context is the caller's,
+# so `inputs.ref` marks it and the run ID keeps its group to itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.ref && github.run_id || github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.ref && github.run_id || github.event.pull_request.number || github.sha }}
   # Cancel superseded PR runs, never a run on main.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -36,140 +28,17 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    name: Lint (ruff) and lockfile
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          enable-cache: auto
-          cache-dependency-glob: |
-            uv.lock
-            pyproject.toml
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run ruff check
-        run: uv run ruff check --output-format=github .
-
-  format:
-    name: Format (ruff)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          enable-cache: auto
-          cache-dependency-glob: |
-            uv.lock
-            pyproject.toml
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run ruff format --check
-        run: uv run ruff format --check --diff .
-
-  typecheck:
-    name: Type check (mypy)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          enable-cache: auto
-          cache-dependency-glob: |
-            uv.lock
-            pyproject.toml
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run mypy
-        run: uv run mypy src tests
-
-  test:
-    name: Test (pytest, ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # No macOS: its runners are scarce. Run macos-tests.yml by hand to test it.
-        os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          enable-cache: auto
-          cache-dependency-glob: |
-            uv.lock
-            pyproject.toml
-      - name: Install dependencies
-        run: uv sync --locked
-      # pyproject.toml turns on --cov with branch coverage and fail_under = 100.
-      - name: Run pytest
-        run: uv run pytest --cov-report=term-missing --cov-report=xml
-      - name: Upload coverage report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-${{ matrix.os }}
-          path: coverage.xml
-          if-no-files-found: warn
-          retention-days: 14
+  ci:
+    # v1 is a moving tag, on purpose: updates to the shared workflow need no PR here.
+    uses: evonnec/ci/.github/workflows/python-ci.yml@v1
+    with:
+      ref: ${{ inputs.ref }}
+      # No macOS: its runners are scarce, and ci-ok waits for every OS listed.
+      test-os: '["ubuntu-latest", "windows-latest"]'
+      # pyproject.toml turns on --cov with branch coverage and the same gate.
+      coverage-fail-under: "100"
       # The conftest hook that keeps xfail tests out of coverage relies on pytest-cov internals.
-      # Running without them proves the gate directly. One OS is enough: it repeats the suite.
-      - name: Check the coverage gate without xfail tests
-        if: matrix.os == 'ubuntu-latest'
-        run: uv run pytest -m "not xfail"
-
-  build:
-    name: Build and smoke-test wheel
-    needs: [lint, format, typecheck, test]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          # Built files are uploaded, so the build never restores a cache.
-          enable-cache: false
-      - name: Build
-        run: uv build --no-sources
-      - name: Check wheel contents and smoke-test it
-        run: bash .github/scripts/check-wheel.sh
-      - name: Upload dist
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ inputs.dist-artifact || 'dist' }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 14
+      # Running without them proves the gate directly.
+      extra-command: uv run --no-sync pytest -m "not xfail"
+      # Runs from $RUNNER_TEMP; the script needs the checkout, where dist/ is.
+      smoke-command: cd "$GITHUB_WORKSPACE" && bash .github/scripts/check-wheel.sh

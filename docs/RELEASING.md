@@ -64,19 +64,21 @@ existing tag. Leave the branch set to `main`; a manual run from any other branch
 
 1. `check-tag` fails unless the tag is `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, equals `v` +
    `uv version --short`, and points at a commit on `main`.
-2. `verify` runs `ci.yml` on that commit: lint, format, type check, tests on Linux and
-   Windows, and the wheel smoke test. macOS is not tested.
+2. `verify` runs `ci.yml` on that commit, which calls the shared workflow in
+   [evonnec/ci](https://github.com/evonnec/ci): lock check, lint, format, type check, tests on
+   Linux and Windows, and the wheel smoke test. macOS is not tested.
 3. `build` runs `uv build` (sdist and wheel), smoke-tests the wheel with
-   `.github/scripts/check-wheel.sh` and uploads `dist/` as a workflow artifact.
+   `.github/scripts/check-wheel.sh` and uploads `dist/` as the workflow artifact `release-dist`.
 4. `github-release` fails if the tag has moved since step 1. Otherwise it creates a GitHub
    Release with generated notes and those files attached. It is the only job that can write to
    the repository.
 5. If the repository variable `PUBLISH_TO_PYPI` is `true`, `publish-pypi` downloads the same
    artifact and runs `uv publish --trusted-publishing always`. Nothing is rebuilt.
 
-The uv version is set only by `required-version` in `pyproject.toml`, a range from
-which CI installs the newest release; Renovate raises it. Local `uv` commands need a matching
-version too; the README shows how to run one without installing it.
+The release build installs the newest uv in the `required-version` range in `pyproject.toml`;
+Renovate raises the range. CI uses the uv version set in evonnec/ci, which must be in that range:
+if evonnec/ci moves past it, CI fails here until the range is raised. Local `uv` commands need a
+matching version too; the README shows how to run one without installing it.
 
 ## Publishing to PyPI (one-time setup)
 

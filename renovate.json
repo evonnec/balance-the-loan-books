@@ -20,6 +20,11 @@
     {
       "matchManagers": ["github-actions"],
       "pinDigests": true
+    },
+    {
+      "description": "Follow the moving v1 tag of the shared workflow",
+      "matchDepNames": ["evonnec/ci"],
+      "pinDigests": false
     }
   ]
 }

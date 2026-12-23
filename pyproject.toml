@@ -39,8 +39,9 @@ dev = [
 ]
 
 [tool.uv]
-# The one place the uv version is set: setup-uv reads it in CI and installs the newest
-# match; Renovate raises the range. Keep it in step with uv_build above.
+# The release, property test and macOS workflows install the newest match. CI uses the version
+# set in evonnec/ci, which must be in this range. Renovate raises the range. Keep it in step
+# with uv_build above.
 required-version = ">=0.14.0,<0.15"
 
 [tool.uv.build-backend]
@@ -65,6 +66,7 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.15"
 strict = true
+files = ["src", "tests"]
 mypy_path = "src:tests"
 
 [tool.pytest.ini_options]
