@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "balance-the-loan-books"
-version = "0.1.1rc1"
+version = "0.2.0"
 description = "Stream loans and assign each to the cheapest debt facility whose covenants and capacity allow it"
 readme = "README.md"
 license = "GPL-3.0-or-later"
