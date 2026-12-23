@@ -41,6 +41,12 @@ _MAX_SHOWN = 200
 
 _INTEGER = re.compile(r"[+-]?[0-9]+")
 _STATE = re.compile(r"[A-Za-z]{2}")
+_BLANK_BUT_PRINTABLE = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    r"\U000e0100-\U000e01ef]"
+)
+"""Characters that show nothing although ``str.isprintable`` accepts them: fillers, variation
+selectors and the blank Braille pattern."""
 
 
 def _parse_decimal(text: str) -> Decimal:
@@ -147,6 +153,12 @@ def _shown(value: object) -> str:
     return text if len(text) <= _MAX_SHOWN else f"{text[:_MAX_SHOWN]}..."
 
 
+def _visible(text: str) -> str:
+    """``text`` as a reader sees it: without invisible characters or surrounding spaces."""
+    printable = "".join(char for char in text if char.isprintable())
+    return _BLANK_BUT_PRINTABLE.sub("", printable).strip()
+
+
 def _header_names(path: Path, line: int, fields: list[str], required: tuple[str, ...]) -> list[str]:
     """Return the header names, stripped, after checking them.
 
@@ -157,10 +169,10 @@ def _header_names(path: Path, line: int, fields: list[str], required: tuple[str,
     names = [field.strip() for field in fields]
     seen: set[str] = set()
     for field, name in zip(fields, names, strict=True):
+        visible = _visible(name)
         # csv reads a quote after a space literally, so a comma inside it would split the name.
-        if field != field.lstrip() and name.startswith('"'):
+        if visible.startswith('"') and not field.startswith('"'):
             raise InputError(f"{path}, line {line}: space before a quoted header: {_shown(field)}")
-        visible = "".join(char for char in name if char.isprintable()).strip()
         if visible in seen:
             raise InputError(f"{path}, line {line}: duplicate column: {_shown(name)}")
         if visible:
