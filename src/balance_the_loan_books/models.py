@@ -7,6 +7,7 @@ binary floating-point error enters the money math. Amounts are whole cents held 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import StrEnum
 
 type Cents = int
 """A whole number of cents."""
@@ -61,3 +62,26 @@ class CovenantRow:
     def __post_init__(self) -> None:
         # A private read-only copy: the row stays immutable and hashable.
         object.__setattr__(self, "extra", frozendict(self.extra))
+
+
+class Reason(StrEnum):
+    """Why a loan ended up funded or unfunded; see :meth:`~.allocator.Allocator.decide`."""
+
+    FUNDED = "funded"
+    NO_CAPACITY = "no_capacity"
+    """No facility had room for the loan (or there are no facilities)."""
+    COVENANTS = "covenants"
+    """Some facility had room, but covenants refused the loan on every one that did."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Decision:
+    """What happened to one loan."""
+
+    loan_id: LoanId
+    facility_id: FacilityId | None
+    reason: Reason
+    expected_yield: Decimal | None
+    """The exact, unrounded yield in cents; ``None`` when unfunded."""
+    blocked_by: tuple[str, ...] = ()
+    """For :attr:`Reason.COVENANTS`, the sorted class names of the covenants that refused."""

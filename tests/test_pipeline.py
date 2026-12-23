@@ -3,7 +3,12 @@ from pathlib import Path
 import pytest
 
 from balance_the_loan_books.io import InputError
-from balance_the_loan_books.pipeline import RunSummary, run, validate_references
+from balance_the_loan_books.pipeline import (
+    FacilityUsage,
+    RunSummary,
+    run,
+    validate_references,
+)
 from helpers import make_facility, make_row, read_text, write_dataset
 
 
@@ -45,7 +50,13 @@ class TestRun:
             ],
         )
         summary = run(input_dir, tmp_path / "out")
-        assert summary == RunSummary(loans=3, funded=2, facilities=1)
+        assert summary == RunSummary(
+            loans=3,
+            funded=2,
+            facilities=1,
+            unfunded_amount=600,
+            usage=(FacilityUsage(facility_id=1, capacity=1000, used=1000, remaining=0),),
+        )
         assert read_text(tmp_path / "out" / "assignments.csv") == (
             "loan_id,facility_id\n1,1\n2,\n3,1\n"
         )
@@ -55,7 +66,14 @@ class TestRun:
     ) -> None:
         input_dir = write_dataset(tmp_path, facilities=[(10, "0.05", 3, 1), (10, "0.06", 0, 1)])
         summary = run(input_dir, tmp_path / "out")
-        assert summary == RunSummary(loans=0, funded=0, facilities=2)
+        assert summary == RunSummary(
+            loans=0,
+            funded=0,
+            facilities=2,
+            usage=tuple(
+                FacilityUsage(facility_id=i, capacity=10, used=0, remaining=10) for i in (0, 3)
+            ),
+        )
         assert read_text(tmp_path / "out" / "assignments.csv") == "loan_id,facility_id\n"
         assert read_text(tmp_path / "out" / "yields.csv") == (
             "facility_id,expected_yield\n0,0\n3,0\n"

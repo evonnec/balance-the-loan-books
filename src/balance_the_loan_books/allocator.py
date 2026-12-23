@@ -12,8 +12,16 @@ from balance_the_loan_books.covenants import (
     CovenantBuilder,
     covenants_for_facility,
 )
-from balance_the_loan_books.models import Cents, CovenantRow, Facility, FacilityId, Loan
-from balance_the_loan_books.yields import expected_yield, money_context, round_cents
+from balance_the_loan_books.models import (
+    Cents,
+    CovenantRow,
+    Decision,
+    Facility,
+    FacilityId,
+    Loan,
+    Reason,
+)
+from balance_the_loan_books.yields import money_context, round_cents, yield_in_context
 
 
 class TieBreak(StrEnum):
@@ -101,17 +109,73 @@ class Allocator:
     def assign(self, loan: Loan) -> FacilityId | None:
         """Assign ``loan`` and return its facility id, or ``None`` if no facility can take it.
 
+        The same assignment as `decide`, without working out why a loan is unfunded.
         Raises :class:`ValueError` for a non-positive amount, which would add capacity.
         """
+        funded = self._fund(loan)
+        return None if funded is None else funded[0]
+
+    def decide(self, loan: Loan) -> Decision:
+        """Assign ``loan`` as `assign` does and say why it was or was not funded.
+
+        An unfunded loan's reason is decided by the facilities that still had room for it
+        (``loan.amount <= remaining``):
+
+        * none, including when there are no facilities: :attr:`Reason.NO_CAPACITY`;
+        * otherwise :attr:`Reason.COVENANTS`, however many other facilities lacked room.
+          ``blocked_by`` names the class of every covenant that refuses the loan on the cheapest
+          of those with room: all of them that share the lowest interest rate, whatever the
+          tie-break. Names are sorted and listed once. Dearer facilities are not reported.
+
+        Raises :class:`ValueError` as `assign` does.
+        """
+        funded = self._fund(loan)
+        if funded is not None:
+            facility_id, value = funded
+            return Decision(
+                loan_id=loan.id,
+                facility_id=facility_id,
+                reason=Reason.FUNDED,
+                expected_yield=value,
+            )
+        blocked_by = self._blocked_by(loan)
+        return Decision(
+            loan_id=loan.id,
+            facility_id=None,
+            reason=Reason.NO_CAPACITY if blocked_by is None else Reason.COVENANTS,
+            expected_yield=None,
+            blocked_by=blocked_by or (),
+        )
+
+    def _fund(self, loan: Loan) -> tuple[FacilityId, Decimal] | None:
+        """Fund ``loan`` if possible; return the facility id and the loan's exact yield."""
         if loan.amount <= 0:
             raise ValueError(f"loan {loan.id}: amount must be positive, got {loan.amount}")
         for state in self._states:
             if state.accepts(loan):
                 state.remaining -= loan.amount
                 with money_context():
-                    state.total_yield += expected_yield(loan, state.facility.interest_rate)
-                return state.facility.id
+                    value = yield_in_context(loan, state.facility.interest_rate)
+                    state.total_yield += value
+                return state.facility.id, value
         return None
+
+    def _blocked_by(self, loan: Loan) -> tuple[str, ...] | None:
+        """For an unfunded loan: the refusing covenant types, or ``None`` if nothing had room."""
+        cheapest: Decimal | None = None
+        names: set[str] = set()
+        for state in self._states:  # ascending interest rate
+            rate = state.facility.interest_rate
+            if cheapest is not None and rate != cheapest:
+                break
+            if loan.amount <= state.remaining:
+                cheapest = rate
+                names.update(type(c).__name__ for c in state.covenants if not c.allows(loan))
+        return None if cheapest is None else tuple(sorted(names))
+
+    def remaining(self) -> list[tuple[FacilityId, Cents]]:
+        """Capacity left per facility, sorted by facility id."""
+        return sorted((s.facility.id, s.remaining) for s in self._states)
 
     def yields(self) -> list[tuple[FacilityId, Cents]]:
         """Rounded total expected yield per facility, sorted by facility id.

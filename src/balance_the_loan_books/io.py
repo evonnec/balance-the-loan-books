@@ -5,10 +5,10 @@ import os
 import re
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
 lazy import csv
 
 from balance_the_loan_books.covenants import (
@@ -22,6 +22,7 @@ from balance_the_loan_books.models import (
     BankId,
     Cents,
     CovenantRow,
+    Decision,
     Facility,
     FacilityId,
     Loan,
@@ -344,6 +345,7 @@ class RowSink(Protocol):
 
 _ASSIGNMENTS_HEADER = ("loan_id", "facility_id")
 _YIELDS_HEADER = ("facility_id", "expected_yield")
+_AUDIT_HEADER = ("loan_id", "facility_id", "reason", "expected_yield")
 
 
 def _create_temp(path: Path) -> tuple[int, Path]:
@@ -385,19 +387,58 @@ def _replacing() -> Iterator[list[tuple[Path, Path]]]:
 
 
 @contextmanager
-def _staged_csv(
-    path: Path, header: tuple[str, ...], staged: list[tuple[Path, Path]]
-) -> Iterator[RowSink]:
-    """Write a CSV to a temp file beside ``path``, synced to disk and closed on success."""
+def _staged_file(path: Path, staged: list[tuple[Path, Path]]) -> Iterator[IO[str]]:
+    """Write a UTF-8 file to a temp file beside ``path``, synced to disk and closed on success."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = _create_temp(path)
     staged.append((tmp, path))
     with os.fdopen(fd, "w", newline="", encoding="utf-8") as handle:
+        yield handle
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+@contextmanager
+def _staged_csv(
+    path: Path, header: tuple[str, ...], staged: list[tuple[Path, Path]]
+) -> Iterator[RowSink]:
+    """`_staged_file` as a CSV writer with ``header`` already written."""
+    with _staged_file(path, staged) as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(header)
         yield writer
-        handle.flush()
-        os.fsync(handle.fileno())
+
+
+class AuditLog:
+    """The audit file of one `write_outputs` call, which opens it; `record` adds a row.
+
+    ``record`` may only be called while `write_outputs` is consuming its assignments.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._writer: RowSink | None = None
+
+    @contextmanager
+    def _open(self, staged: list[tuple[Path, Path]]) -> Iterator[None]:
+        with _staged_csv(self.path, _AUDIT_HEADER, staged) as self._writer:
+            yield
+
+    def record(self, decision: Decision) -> None:
+        """Write one decision. The yield is exact, as a plain decimal without an exponent."""
+        assert self._writer is not None, "AuditLog.record outside write_outputs"
+        reason: str = decision.reason
+        if decision.blocked_by:
+            reason = f"{reason}:{';'.join(decision.blocked_by)}"
+        value = decision.expected_yield
+        self._writer.writerow(
+            (
+                decision.loan_id,
+                "" if decision.facility_id is None else decision.facility_id,
+                reason,
+                "" if value is None else format(value, "f"),
+            )
+        )
 
 
 def _write_assignment_rows(
@@ -429,16 +470,28 @@ def write_outputs(
     assignments: Iterable[tuple[LoanId, FacilityId | None]],
     yields_path: Path,
     yields: Callable[[], Iterable[tuple[FacilityId, Cents]]],
+    *,
+    audit: AuditLog | None = None,
+    summary: tuple[Path, Callable[[], str]] | None = None,
 ) -> None:
-    """Write both output files and replace the previous pair only once both are complete.
+    """Write the output files and replace the previous ones only once all are complete.
 
     ``assignments`` is streamed as in `write_assignments`; ``yields`` is called after it is
-    exhausted. A failure before the first rename leaves both destinations untouched. The two
-    renames are not one atomic step: if the second fails, or the process dies between them,
-    ``assignments_path`` is new and ``yields_path`` is not.
+    exhausted. ``audit`` is open while ``assignments`` is consumed. ``summary`` is a path and a
+    function returning its text, called last. A failure before the first rename leaves every
+    destination untouched. The renames are not one atomic step: they happen in the order
+    assignments, audit, yields, summary, and if one fails, or the process dies between two, the
+    files before it are new and the rest are not.
     """
     with _replacing() as staged:
-        with _staged_csv(assignments_path, _ASSIGNMENTS_HEADER, staged) as writer:
+        with (
+            _staged_csv(assignments_path, _ASSIGNMENTS_HEADER, staged) as writer,
+            nullcontext() if audit is None else audit._open(staged),
+        ):
             _write_assignment_rows(writer, assignments)
         with _staged_csv(yields_path, _YIELDS_HEADER, staged) as writer:
             writer.writerows(yields())
+        if summary is not None:
+            path, text = summary
+            with _staged_file(path, staged) as handle:
+                handle.write(text())

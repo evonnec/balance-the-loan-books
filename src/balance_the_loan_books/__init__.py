@@ -19,8 +19,15 @@ from balance_the_loan_books.covenants import (
     covenants_for_facility,
 )
 from balance_the_loan_books.io import InputError
-from balance_the_loan_books.models import Bank, CovenantRow, Facility, Loan
-from balance_the_loan_books.pipeline import RunSummary, run
+from balance_the_loan_books.models import (
+    Bank,
+    CovenantRow,
+    Decision,
+    Facility,
+    Loan,
+    Reason,
+)
+from balance_the_loan_books.pipeline import FacilityUsage, RunSummary, run
 from balance_the_loan_books.yields import expected_yield, round_cents
 
 __all__ = [
@@ -32,10 +39,13 @@ __all__ = [
     "Covenant",
     "CovenantBuilder",
     "CovenantRow",
+    "Decision",
     "Facility",
+    "FacilityUsage",
     "InputError",
     "Loan",
     "MaxDefaultLikelihood",
+    "Reason",
     "RunSummary",
     "TieBreak",
     "__version__",

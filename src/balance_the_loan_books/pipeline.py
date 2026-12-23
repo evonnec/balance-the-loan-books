@@ -1,12 +1,17 @@
 """Wire the readers, the allocator and the writers together."""
 
+import os
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import asdict, dataclass
 from pathlib import Path
+lazy import json
+lazy from fractions import Fraction
 
 from balance_the_loan_books.allocator import Allocator, TieBreak
 from balance_the_loan_books.covenants import DEFAULT_BUILDERS, CovenantBuilder
 from balance_the_loan_books.io import (
+    AuditLog,
     InputError,
     iter_loans,
     read_banks,
@@ -14,7 +19,22 @@ from balance_the_loan_books.io import (
     read_facilities,
     write_outputs,
 )
-from balance_the_loan_books.models import CovenantRow, Facility, FacilityId, LoanId
+from balance_the_loan_books.models import Cents, CovenantRow, Facility, FacilityId, LoanId
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FacilityUsage:
+    """How much of one facility's capacity a run used."""
+
+    facility_id: FacilityId
+    capacity: Cents
+    used: Cents
+    remaining: Cents
+
+    @property
+    def utilisation(self) -> Fraction | None:
+        """``used / capacity``, exactly; ``None`` for a facility with no capacity."""
+        return Fraction(self.used, self.capacity) if self.capacity else None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -22,6 +42,30 @@ class RunSummary:
     loans: int
     funded: int
     facilities: int
+    unfunded_amount: Cents = 0
+    """Total amount of the unfunded loans."""
+    usage: tuple[FacilityUsage, ...] = ()
+    """One entry per facility, sorted by facility id."""
+
+    @property
+    def unfunded(self) -> int:
+        return self.loans - self.funded
+
+    def to_json(self) -> str:
+        """The summary as JSON. Every number is an integer (money in cents), so all are exact.
+
+        A facility's utilisation ratio is ``used / capacity``; it is left to the reader, since as
+        a decimal it would often have to be rounded.
+        """
+        data = {
+            "loans": self.loans,
+            "funded": self.funded,
+            "unfunded": self.unfunded,
+            "unfunded_amount": self.unfunded_amount,
+            "facilities": self.facilities,
+            "utilisation": [asdict(u) for u in self.usage],
+        }
+        return json.dumps(data, indent=2) + "\n"
 
 
 def validate_references(
@@ -42,12 +86,44 @@ def validate_references(
             raise InputError(f"covenant references unknown bank {row.bank_id}")
 
 
+_INPUT_NAMES = ("banks.csv", "facilities.csv", "covenants.csv", "loans.csv")
+
+
+def _clashes(path: Path, other: Path) -> bool:
+    """True if writing ``path`` could overwrite ``other``, or needs ``other`` as a directory.
+
+    Symbolic links are followed. Paths differing only in letter case count as the same, since
+    they are one file on a case-insensitive file system and it may not exist yet.
+    """
+    mine, theirs = os.path.realpath(path).casefold(), os.path.realpath(other).casefold()
+    if mine == theirs or mine.startswith(theirs + os.sep):
+        return True
+    with suppress(OSError):  # one of them does not exist
+        return path.samefile(other)  # hard links
+    return False
+
+
+def _check_extra_paths(extras: Sequence[tuple[str, Path | None]], used: list[Path]) -> None:
+    """Raise :class:`InputError` if an optional output would clash with another file of the run."""
+    for flag, path in extras:
+        if path is None:
+            continue
+        if path.name in ("", ".."):
+            raise InputError(f"{flag} is not a file path: {path}")
+        for other in used:
+            if _clashes(path, other):
+                raise InputError(f"{flag} {path} is the same file as, or inside, {other}")
+        used.append(path)
+
+
 def run(
     input_dir: Path,
     output_dir: Path,
     *,
     tie_break: TieBreak = TieBreak.LOWEST_ID,
     builders: Sequence[CovenantBuilder] = DEFAULT_BUILDERS,
+    audit_file: Path | None = None,
+    summary_json: Path | None = None,
 ) -> RunSummary:
     """Read ``input_dir/*.csv`` and write ``output_dir/assignments.csv`` and ``yields.csv``.
 
@@ -56,7 +132,18 @@ def run(
     complete (see :func:`~balance_the_loan_books.io.write_outputs`). ``tie_break`` and ``builders``
     are passed to :class:`~balance_the_loan_books.allocator.Allocator`; ``builders`` also
     decides which columns ``covenants.csv`` may have.
+
+    ``audit_file`` receives one row per loan saying why it was or was not funded, streamed like
+    the assignments; ``summary_json`` receives the returned summary (`RunSummary.to_json`). Both
+    are replaced along with the two outputs. Either one naming an input, an output or the other
+    raises :class:`InputError` before anything is read or written.
     """
+    assignments_path = output_dir / "assignments.csv"
+    yields_path = output_dir / "yields.csv"
+    _check_extra_paths(
+        (("--audit-file", audit_file), ("--summary-json", summary_json)),
+        [*(input_dir / name for name in _INPUT_NAMES), assignments_path, yields_path],
+    )
     banks = read_banks(input_dir / "banks.csv")
     facilities = read_facilities(input_dir / "facilities.csv")
     bank_ids = {b.id for b in banks}
@@ -70,19 +157,49 @@ def run(
 
     loans = 0
     funded = 0
+    unfunded_amount = 0
+    audit = None if audit_file is None else AuditLog(audit_file)
 
     def decisions() -> Iterator[tuple[LoanId, FacilityId | None]]:
-        nonlocal loans, funded
+        nonlocal loans, funded, unfunded_amount
         for loan in iter_loans(input_dir / "loans.csv"):
-            facility_id = allocator.assign(loan)
+            if audit is None:
+                facility_id = allocator.assign(loan)
+            else:
+                decision = allocator.decide(loan)
+                audit.record(decision)
+                facility_id = decision.facility_id
             loans += 1
-            funded += facility_id is not None
+            if facility_id is None:
+                unfunded_amount += loan.amount
+            else:
+                funded += 1
             yield loan.id, facility_id
 
+    def summarise() -> RunSummary:
+        capacity = {f.id: f.amount for f in facilities}
+        return RunSummary(
+            loans=loans,
+            funded=funded,
+            facilities=len(facilities),
+            unfunded_amount=unfunded_amount,
+            usage=tuple(
+                FacilityUsage(
+                    facility_id=facility_id,
+                    capacity=capacity[facility_id],
+                    used=capacity[facility_id] - remaining,
+                    remaining=remaining,
+                )
+                for facility_id, remaining in allocator.remaining()
+            ),
+        )
+
     write_outputs(
-        output_dir / "assignments.csv",
+        assignments_path,
         decisions(),
-        output_dir / "yields.csv",
+        yields_path,
         allocator.yields,
+        audit=audit,
+        summary=None if summary_json is None else (summary_json, lambda: summarise().to_json()),
     )
-    return RunSummary(loans=loans, funded=funded, facilities=len(facilities))
+    return summarise()

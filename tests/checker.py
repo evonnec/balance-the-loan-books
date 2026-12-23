@@ -155,6 +155,72 @@ def _feasible(data: Data, loan: Ln, remaining: dict[int, int]) -> list[Fac]:
     ]
 
 
+type AuditRow = tuple[int, int | None, str, Fraction | None]
+
+
+def refusing_types(fac: Fac, loan: Ln, covenants: list[Cov]) -> set[str]:
+    """The names of the covenant types of ``fac`` that refuse ``loan``."""
+    names: set[str] = set()
+    for cov in covenants:
+        applies = cov.bank == fac.bank if cov.facility is None else cov.facility == fac.id
+        if not applies:
+            continue
+        if cov.max_dl is not None and loan.dl > cov.max_dl:
+            names.add("MaxDefaultLikelihood")
+        if cov.banned is not None and loan.state == cov.banned:
+            names.add("BannedState")
+    return names
+
+
+def audit(data: Data, tie_break: str = "lowest-id") -> list[AuditRow]:
+    """``(loan id, facility id, reason, exact yield)`` per loan, as the README defines them.
+
+    An unfunded loan is ``no_capacity`` when no facility had room, and otherwise
+    ``covenants:`` followed by the types refusing it on the cheapest facilities with room.
+    """
+    assignments, _ = solve(data, tie_break)
+    by_id = {f.id: f for f in data.facilities}
+    remaining = {f.id: f.capacity for f in data.facilities}
+    rows: list[AuditRow] = []
+    for loan, (_, chosen) in zip(data.loans, assignments, strict=True):
+        if chosen is not None:
+            remaining[chosen] -= loan.amount
+            rows.append((loan.id, chosen, "funded", loan_yield(loan, by_id[chosen].rate)))
+            continue
+        roomy = [f for f in data.facilities if loan.amount <= remaining[f.id]]
+        reason = "no_capacity"
+        if roomy:
+            cheapest = min(f.rate for f in roomy)
+            names: set[str] = set()
+            for fac in roomy:
+                if fac.rate == cheapest:
+                    names |= refusing_types(fac, loan, data.covenants)
+            reason = "covenants:" + ";".join(sorted(names))
+        rows.append((loan.id, None, reason, None))
+    return rows
+
+
+def read_audit(path: Path) -> list[AuditRow]:
+    """Parse an audit file, rejecting a wrong header or a yield written with an exponent."""
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = csv.reader(handle)
+        if next(rows) != ["loan_id", "facility_id", "reason", "expected_yield"]:
+            raise ValueError("wrong audit header")
+        parsed: list[AuditRow] = []
+        for loan, facility, reason, value in rows:
+            if "e" in value.lower():
+                raise ValueError(f"yield with an exponent: {value}")
+            parsed.append(
+                (
+                    int(loan),
+                    int(facility) if facility else None,
+                    reason,
+                    Fraction(value) if value else None,
+                )
+            )
+    return parsed
+
+
 def preference(data: Data, tie_break: str) -> Callable[[Fac], tuple[Fraction, int]]:
     """Sort key (smallest is preferred): the rate, then the ``tie_break`` policy.
 

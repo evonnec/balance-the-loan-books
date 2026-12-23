@@ -59,7 +59,8 @@ uv run python -m balance_the_loan_books data/small --output-dir out/small
 
 ```
 balance-the-loan-books [dataset_dir] [--input-dir DIR] [--output-dir DIR]
-                        [--tie-break {lowest-id,file-order,highest-id}] [--version]
+                        [--tie-break {lowest-id,file-order,highest-id}]
+                        [--audit-file PATH] [--summary-json PATH] [--version]
 ```
 
 | Argument | Meaning |
@@ -68,10 +69,25 @@ balance-the-loan-books [dataset_dir] [--input-dir DIR] [--output-dir DIR]
 | `--input-dir` | Read the CSVs from here instead of `<dataset_dir>/input`. |
 | `--output-dir` | Write results here instead of `<dataset_dir>/output` (created if missing). |
 | `--tie-break` | Order of facilities with equal interest rates: `lowest-id` (default), `file-order` (row order of `facilities.csv`) or `highest-id`. See [Tie-break](#tie-break-among-equal-rates). |
+| `--audit-file` | Also write why each loan was or was not funded, as CSV. See [Audit file](#audit-file). |
+| `--summary-json` | Also write the run summary as JSON. |
 | `--version` | Print the version and exit. |
 
-Give either `dataset_dir` or both `--input-dir` and `--output-dir`. A one-line summary
-(`funded N of M loans across F facilities`) goes to stderr.
+Give either `dataset_dir` or both `--input-dir` and `--output-dir`. A two-line summary goes to
+stderr:
+
+```
+funded N of M loans across F facilities; wrote DIR
+unfunded K loans totalling A cents; utilisation: 1=99.9%, 2=0.0%
+```
+
+Utilisation is used capacity over total capacity, rounded down to one decimal place (`n/a` for a
+facility with no capacity). At most 20 facilities are listed, lowest ids first;
+`--summary-json` has them all.
+
+`--audit-file` and `--summary-json` are refused (exit 1) if they name an input file, an output
+file or each other, including through relative paths, symlinks or hard links. Paths that differ
+only in letter case count as the same.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -98,6 +114,12 @@ the commas around it.
 | `input/loans.csv` | `interest_rate,amount,id,default_likelihood,state` | `amount` in whole cents, above 0. `id` uniqueness is the caller's job (see below). |
 | `output/assignments.csv` | `loan_id,facility_id` | One row per loan, in input order; `facility_id` is empty when unfunded. |
 | `output/yields.csv` | `facility_id,expected_yield` | One row per facility, sorted by id, including those that funded nothing (`0`). Whole cents. |
+| `--audit-file` | `loan_id,facility_id,reason,expected_yield` | One row per loan, in input order. See [Audit file](#audit-file). |
+| `--summary-json` | JSON object | `loans`, `funded`, `unfunded`, `unfunded_amount`, `facilities` and `utilisation`, a list sorted by id of `facility_id`, `capacity`, `used`, `remaining`. |
+
+Every number in the summary JSON is an integer, with money in cents, so none is rounded. A
+utilisation ratio is `used / capacity`, which is left to the reader because as a decimal it
+would often need rounding.
 
 Output uses `\n` line endings on every platform.
 
@@ -115,6 +137,35 @@ Output uses `\n` line endings on every platform.
 The limits are far above real values; they keep every sum exact and stop absurd exponents from
 hanging or crashing a run.
 
+## Audit file
+
+```
+uv run balance-the-loan-books data/large --output-dir out/large --audit-file out/audit.csv
+```
+
+The `reason` column is one of:
+
+| `reason` | Meaning |
+| --- | --- |
+| `funded` | The loan went to `facility_id`. |
+| `no_capacity` | No facility had room for the loan (`amount <= remaining`), or there are no facilities. |
+| `covenants:TYPE[;TYPE...]` | At least one facility had room, and covenants refused the loan on every one that did. |
+
+A loan is `covenants` as soon as one facility had room, however many others were full, because
+more capacity elsewhere is not the only thing that could have funded it. The types named are
+those of every covenant that refuses the loan on the cheapest facilities with room: all that
+share the lowest interest rate among them, whatever the tie-break. Dearer facilities are not
+reported. A type is the covenant's class name (`MaxDefaultLikelihood`, `BannedState`, or that
+of a custom `Covenant` subclass), sorted and listed once.
+
+`expected_yield` is the loan's exact yield in cents, as a plain decimal with no exponent (such as
+`-12.3450`). Summing a facility's rows with exact decimals and then rounding once, halves away
+from zero, gives its row in `yields.csv`. Unfunded rows leave `facility_id` and `expected_yield`
+empty. Rows are streamed, so memory does not grow with the number of loans.
+
+In code, `Allocator.decide(loan)` returns a `Decision` (`loan_id`, `facility_id`, `reason`,
+`expected_yield`, `blocked_by`) and `Allocator.remaining()` the capacity left per facility.
+
 ## Behaviour decisions
 
 The problem statement leaves these open; each is covered by a test.
@@ -130,7 +181,7 @@ The problem statement leaves these open; each is covered by a test.
 | All money math is `Decimal` in the package's own 100-digit context, exact for any accepted input whatever the caller's `decimal` context; rounding is `ROUND_HALF_UP` to whole cents, once per facility on the exact sum. | No binary-float error; rounding per loan would accumulate error. Halves round away from zero, so `-0.5` becomes `-1`. |
 | `yields.csv` lists every facility, sorted by id, including id `0` and unused facilities. | A complete, stable report. |
 | Unfunded loans appear in `assignments.csv` with an empty `facility_id`. | Every input loan has exactly one output row. |
-| Both output files are written to hidden temp files and renamed into place only when both are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between the two renames, a mix of old and new results. |
+| All output files are written to hidden temp files and renamed into place only when all are complete ([details](#streaming-and-atomic-writes)). | A failed run does not leave a truncated file or, short of a failure between the two renames, a mix of old and new results. |
 | Bad input raises `InputError` with a `path, line N:` message; the CLI prints one `error:` line and exits 1. Detected: missing file or column (the header found is shown), a repeated column name, a space next to the quotes of a header name, a row whose field count differs from the header's, bytes that are not UTF-8, a quoted field not closed on the line it opens (so no field may contain a line break) or followed by stray text, a field over the csv size limit, unparseable numbers, non-finite numbers (`NaN`, `sNaN`, `Infinity`), a value outside the [value rules](#value-rules), a duplicate bank id, an unknown column in `covenants.csv` or a value under a blank one, a covenant row with no restriction, and a covenant row naming another bank's facility. | Actionable errors, and no silent misparse: an unquoted `10,552` is a six-field row and is rejected rather than read as a different loan. Blank lines are skipped. |
 | The CSV readers trim and upper-case state codes on both sides and reject anything but two ASCII letters. Objects built in code are compared exactly. | A lower-case `vt` must not slip past a ban on `VT`. |
 | A non-positive loan amount is rejected, by the reader and by `Allocator.assign` (`ValueError`). | A negative amount would add capacity to a facility. |
@@ -143,7 +194,7 @@ src/balance_the_loan_books/
   models.py     frozen dataclasses: Loan, Facility, Bank, CovenantRow; type aliases
   yields.py     expected_yield, round_cents (Decimal arithmetic)
   covenants.py  Covenant ABC, MaxDefaultLikelihood, BannedState, ColumnBuilder, DEFAULT_BUILDERS
-  allocator.py  Allocator, TieBreak: ordered facility states, assign(loan) -> facility id | None
+  allocator.py  Allocator, TieBreak: ordered facility states, assign(loan), decide(loan)
   io.py         CSV readers (by header), lazy iter_loans, atomic writers, InputError
   pipeline.py   validate_references, run(input_dir, output_dir) -> RunSummary
   cli.py        argparse front end, exit codes
@@ -198,14 +249,16 @@ run(input_dir, output_dir, builders=(*DEFAULT_BUILDERS, min_amount))
 
 Loans are read one row at a time and decisions are written as they are made, so the program never
 holds the loan list. Each output is written to a hidden temp file (`.<name>.*.tmp`) next to its
-destination. Only when both are complete and `fsync`ed are they renamed over the previous files,
-`assignments.csv` first. The guarantee:
+destination, including the audit file and summary JSON when asked for. Only when all are complete
+and `fsync`ed are they renamed over the previous files, in the order `assignments.csv`, audit
+file, `yields.csv`, summary JSON. The guarantee:
 
 - A failure or interrupt before the first rename (for example a malformed row late in `loans.csv`,
-  a full disk, or a directory in the place of either output) leaves both previous files untouched.
+  a full disk, or a directory in the place of any output) leaves every previous file untouched.
 - Each file is replaced atomically, so it is wholly old or wholly new.
-- The pair is not atomic. If the second rename fails, or the process is killed between the two,
-  the new `assignments.csv` sits next to the old `yields.csv`. Rerun to get a matching pair.
+- The set is not atomic. If a later rename fails, or the process is killed between two, the files
+  renamed so far are new and the rest are old: for example a new `assignments.csv` next to an old
+  `yields.csv`. Rerun to get a matching set.
 - Temp files are removed on failure, but a killed process can leave them behind.
 - The directory itself is not `fsync`ed, so a power loss just after a run can undo a rename.
 
