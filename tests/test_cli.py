@@ -7,7 +7,7 @@ import pytest
 
 import balance_the_loan_books
 from balance_the_loan_books.cli import main
-from helpers import DATA, read_text, write_dataset
+from helpers import DATA, read_text, subprocess_env, write_dataset
 
 LOAN = [("0.15", 100, 1, "0.01", "MO")]
 
@@ -104,6 +104,7 @@ def test_python_dash_m_runs_the_cli(tmp_path: Path) -> None:
         text=True,
         check=False,
         timeout=60,
+        env=subprocess_env(),
     )
     assert result.returncode == 0, result.stderr
     assert read_text(root / "output" / "assignments.csv") == "loan_id,facility_id\n1,1\n"
@@ -116,6 +117,7 @@ def test_python_dash_m_reports_bad_input_with_exit_1(tmp_path: Path) -> None:
         text=True,
         check=False,
         timeout=60,
+        env=subprocess_env(),
     )
     assert result.returncode == 1
     assert result.stderr.startswith("error: ")

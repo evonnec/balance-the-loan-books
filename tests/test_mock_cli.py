@@ -11,7 +11,7 @@ from balance_the_loan_books import cli
 from balance_the_loan_books.cli import main
 from balance_the_loan_books.io import InputError
 from balance_the_loan_books.pipeline import RunSummary
-from helpers import DATA, write_dataset
+from helpers import DATA, subprocess_env, write_dataset
 
 SUMMARY = RunSummary(loans=3, funded=2, facilities=4)
 
@@ -107,6 +107,7 @@ def _cli(*args: str | Path) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
         timeout=60,
+        env=subprocess_env(),
     )
 
 

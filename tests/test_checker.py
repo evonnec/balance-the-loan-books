@@ -33,7 +33,7 @@ def test_checker_validates_committed_outputs(name: str) -> None:
         DATA / name / "input",
         out / "assignments.csv",
         out / "yields.csv",
-        lowest_id_tie_break=True,
+        tie_break="lowest-id",
     )
     assert problems == []
 
@@ -49,10 +49,52 @@ def test_checker_agrees_with_fresh_program_output(name: str, tmp_path: Path) -> 
             DATA / name / "input",
             tmp_path / "assignments.csv",
             tmp_path / "yields.csv",
-            lowest_id_tie_break=True,
+            tie_break="lowest-id",
         )
         == []
     )
+
+
+@pytest.mark.parametrize("policy", ["file-order", "highest-id"])
+def test_checker_agrees_with_the_program_under_other_tie_breaks(
+    policy: str, tmp_path: Path
+) -> None:
+    input_dir = DATA / "large" / "input"
+    assert main([str(DATA / "large"), "--output-dir", str(tmp_path), "--tie-break", policy]) == 0
+    assignments, yields = checker.expected_text(input_dir, policy)
+    assert read_text(tmp_path / "assignments.csv") == assignments
+    assert read_text(tmp_path / "yields.csv") == yields
+    out = (tmp_path / "assignments.csv", tmp_path / "yields.csv")
+    assert checker.validate(input_dir, *out, tie_break=policy) == []
+    # The audit tells the policies apart: the same pair is wrong under the default rule.
+    assert checker.validate(input_dir, *out, tie_break="lowest-id")
+
+
+@pytest.mark.parametrize(
+    ("policy", "preferred"), [("lowest-id", 3), ("file-order", 7), ("highest-id", 9)]
+)
+def test_checker_applies_each_tie_break(tmp_path: Path, policy: str, preferred: int) -> None:
+    # File order 7, 9, 3 differs from both id orders; facility 1 is dearer despite its low id.
+    root = write_dataset(
+        tmp_path,
+        facilities=[
+            (1000, "0.02", 7, 1),
+            (1000, "0.02", 9, 1),
+            (1000, "0.02", 3, 1),
+            (1000, "0.05", 1, 1),
+        ],
+        loans=(("0.1", 10, 1, "0.01", "MO"),),
+    )
+    assert checker.expected(root, policy)[0] == [(1, preferred)]
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "yields.csv").write_text("facility_id,expected_yield\n1,0\n3,0\n7,0\n9,0\n")
+    for facility in (1, 3, 7, 9):
+        (out / "assignments.csv").write_text(f"loan_id,facility_id\n1,{facility}\n")
+        problems = checker.validate(
+            root, out / "assignments.csv", out / "yields.csv", tie_break=policy
+        )
+        assert any("cheapest" in p for p in problems) == (facility != preferred)
 
 
 def test_checker_finds_loan_425_unfunded() -> None:
@@ -79,7 +121,7 @@ def good_large(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _problems(good: tuple[Path, Path, Path]) -> list[str]:
-    return checker.validate(*good, lowest_id_tie_break=True)
+    return checker.validate(*good, tie_break="lowest-id")
 
 
 def test_checker_flags_swapped_assignment(good_large: tuple[Path, Path, Path]) -> None:
@@ -172,7 +214,7 @@ def test_checker_flags_non_cheapest_choice_and_tie_break(tmp_path: Path) -> None
                 root,
                 out / "assignments.csv",
                 out / "yields.csv",
-                lowest_id_tie_break=strict,
+                tie_break="lowest-id" if strict else None,
             )
             if "cheapest" in p
         ]

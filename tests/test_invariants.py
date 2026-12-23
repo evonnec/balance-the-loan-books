@@ -2,13 +2,14 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 
 from hypothesis import given
 from hypothesis import strategies as st
 
 from balance_the_loan_books.allocator import Allocator
 from balance_the_loan_books.models import CovenantRow, Facility, Loan
-from balance_the_loan_books.yields import expected_yield, round_cents
+from checker import round_half_up
 
 STATES = ["AA", "BB", "CC"]
 LIKELIHOODS = st.sampled_from([Decimal(s) for s in ("0", "0.01", "0.05", "0.09", "0.1", "0.5")])
@@ -80,12 +81,20 @@ def _permits(facility: Facility, rows: list[CovenantRow], loan: Loan) -> bool:
     return True
 
 
+def _yield(loan: Loan, facility: Facility) -> Fraction:
+    """Expected yield in exact rational cents, sharing no arithmetic with the package."""
+    dl = Fraction(loan.default_likelihood)
+    return loan.amount * (
+        (1 - dl) * Fraction(loan.interest_rate) - dl - Fraction(facility.interest_rate)
+    )
+
+
 @given(scenarios())
 def test_allocator_matches_brute_force_oracle(scenario: Scenario) -> None:
     allocator = Allocator(scenario.facilities, scenario.rows)
     remaining = {f.id: f.amount for f in scenario.facilities}
     by_id = {f.id: f for f in scenario.facilities}
-    loan_yields: dict[int, Decimal] = {f.id: Decimal(0) for f in scenario.facilities}
+    loan_yields = {f.id: Fraction(0) for f in scenario.facilities}
 
     for loan in scenario.loans:
         feasible = [
@@ -108,10 +117,10 @@ def test_allocator_matches_brute_force_oracle(scenario: Scenario) -> None:
         assert _permits(facility, scenario.rows, loan), "funded loan violates a covenant"
         remaining[chosen] -= loan.amount
         assert left[chosen] == remaining[chosen]
-        loan_yields[chosen] += expected_yield(loan, facility.interest_rate)
+        loan_yields[chosen] += _yield(loan, facility)
 
     assert allocator.yields() == sorted(
-        (fid, round_cents(total)) for fid, total in loan_yields.items()
+        (fid, round_half_up(total)) for fid, total in loan_yields.items()
     )
 
 
@@ -119,16 +128,16 @@ def test_allocator_matches_brute_force_oracle(scenario: Scenario) -> None:
 def test_facility_yields_sum_to_loan_yields(scenario: Scenario) -> None:
     allocator = Allocator(scenario.facilities, scenario.rows)
     by_id = {f.id: f for f in scenario.facilities}
-    per_loan = Decimal(0)
+    per_loan = Fraction(0)
     for loan in scenario.loans:
         chosen = allocator.assign(loan)
         if chosen is not None:
-            per_loan += expected_yield(loan, by_id[chosen].interest_rate)
+            per_loan += _yield(loan, by_id[chosen])
 
     total = sum(cents for _, cents in allocator.yields())
     # Rounding happens once per facility, so the integer total can differ from the exact
     # per-loan sum by at most half a cent per facility.
-    assert abs(Decimal(total) - per_loan) <= Decimal("0.5") * len(scenario.facilities)
+    assert abs(total - per_loan) <= Fraction(len(scenario.facilities), 2)
     assert len(allocator.yields()) == len(scenario.facilities)
 
 

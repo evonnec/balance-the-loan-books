@@ -1,5 +1,6 @@
 """Factories and file helpers shared by the tests (importable as ``helpers``)."""
 
+import os
 from collections.abc import Iterable, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +18,15 @@ LOANS_HEADER = ("interest_rate", "amount", "id", "default_likelihood", "state")
 
 type Cell = str | int | float | Decimal | None
 type Table = Iterable[Sequence[Cell]]
+
+
+def subprocess_env() -> dict[str, str]:
+    """An environment in which a child Python imports the package from ``src``.
+
+    The child then does not depend on the editable install.
+    """
+    paths = [str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH", "")]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in paths if p)}
 
 
 def make_loan(

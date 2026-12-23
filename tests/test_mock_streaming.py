@@ -3,7 +3,7 @@
 import csv
 import gc
 import tracemalloc
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,33 @@ from helpers import LOANS_HEADER, write_csv, write_dataset
 LOANS = [("0.15", 100, i, "0.01", "MO") for i in range(1, 21)]
 
 
+def _on_assignment_rows(monkeypatch: pytest.MonkeyPatch, record: Callable[[int], None]) -> None:
+    """Call ``record(loan_id)`` for each data row of ``assignments.csv``, and no other file's.
+
+    The file is recognised by its header, so how ``yields.csv`` is written does not matter.
+    """
+    real_writer = csv.writer
+
+    class Recorder:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self._header: list[Any] | None = None
+
+        def writerow(self, row: Any) -> object:
+            cells = list(row)
+            if self._header is None:
+                self._header = cells
+            elif self._header[0] == "loan_id":
+                record(cells[0])
+            return self._inner.writerow(cells)
+
+        def writerows(self, rows: Any) -> None:
+            for row in rows:
+                self.writerow(row)
+
+    monkeypatch.setattr(csv, "writer", lambda *a, **k: Recorder(real_writer(*a, **k)))
+
+
 def test_each_assignment_is_written_before_the_next_loan_is_pulled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -24,27 +51,14 @@ def test_each_assignment_is_written_before_the_next_loan_is_pulled(
     input_dir = write_dataset(tmp_path / "ds", loans=LOANS)
     events: list[tuple[str, int]] = []
     real_iter = iter_loans
-    real_writer = csv.writer
 
     def recording_iter(path: Path) -> Iterator[Loan]:
         for loan in real_iter(path):
             events.append(("pull", loan.id))
             yield loan
 
-    class RecordingWriter:
-        def __init__(self, inner: Any) -> None:
-            self._inner = inner
-
-        def writerow(self, row: Any) -> object:
-            if isinstance(row[0], int):  # data rows carry int ids; headers are strings
-                events.append(("emit", row[0]))
-            return self._inner.writerow(row)
-
-        def writerows(self, rows: Any) -> object:
-            return self._inner.writerows(rows)
-
     monkeypatch.setattr(pipeline, "iter_loans", recording_iter)
-    monkeypatch.setattr(csv, "writer", lambda *a, **k: RecordingWriter(real_writer(*a, **k)))
+    _on_assignment_rows(monkeypatch, lambda loan_id: events.append(("emit", loan_id)))
     pipeline.run(input_dir, tmp_path / "out")
 
     expected = [event for i in range(1, 21) for event in (("pull", i), ("emit", i))]
@@ -58,46 +72,35 @@ def test_loan_source_is_consumed_one_at_a_time_and_never_materialised(
     input_dir = write_dataset(tmp_path / "ds", loans=LOANS)
     state = {"pulled": 0, "max_gap": 0}
     real_iter = iter_loans
-    real_writer = csv.writer
-    written = {"rows": 0}
+    written: list[int] = []
 
     def tracked(path: Path) -> Iterator[Loan]:
         for loan in real_iter(path):
             state["pulled"] += 1
-            state["max_gap"] = max(state["max_gap"], state["pulled"] - written["rows"])
+            state["max_gap"] = max(state["max_gap"], state["pulled"] - len(written))
             yield loan
 
-    class Counting:
-        def __init__(self, inner: Any) -> None:
-            self._inner = inner
-
-        def writerow(self, row: Any) -> object:
-            written["rows"] += 1
-            return self._inner.writerow(row)
-
-        def writerows(self, rows: Any) -> object:
-            return self._inner.writerows(rows)
-
     monkeypatch.setattr(pipeline, "iter_loans", tracked)
-    monkeypatch.setattr(csv, "writer", lambda *a, **k: Counting(real_writer(*a, **k)))
+    _on_assignment_rows(monkeypatch, written.append)
     pipeline.run(input_dir, tmp_path / "out")
-    # rows written includes the header, so after k loans were pulled k + 1 rows exist at most
-    # once the assignment for loan k is written: gap (pulled - written) is never positive.
+    # When loan k is pulled, the rows for loans 1 to k - 1 are already written: the gap is one.
     assert state["pulled"] == len(LOANS)
-    assert state["max_gap"] <= 0
+    assert state["max_gap"] == 1
 
 
-def test_a_late_bad_row_proves_earlier_rows_were_processed_before_it_was_read(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_earlier_rows_are_written_before_a_late_bad_row_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Error line numbers come from the reader's position, i.e. a streaming read."""
+    """A pipeline that read every loan up front would fail before writing any assignment."""
     input_dir = write_dataset(tmp_path / "ds", loans=LOANS)
     with (input_dir / "loans.csv").open("a", encoding="utf-8") as handle:
         handle.write("0.15,oops,99,0.01,MO\n")
+    written: list[int] = []
+    _on_assignment_rows(monkeypatch, written.append)
     with pytest.raises(InputError, match=r"line 22"):
         pipeline.run(input_dir, tmp_path / "out")
+    assert written == list(range(1, 21))
     assert not (tmp_path / "out" / "assignments.csv").exists()
-    capsys.readouterr()
 
 
 # --- memory ---------------------------------------------------------------------------------

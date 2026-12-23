@@ -8,7 +8,7 @@ so a bug shared with the package cannot hide behind a shared helper.
 Two entry points:
 
 * :func:`expected` computes the assignments and yields the problem statement implies for an input
-  directory, under a lowest-facility-id tie-break among equal rates.
+  directory, under a tie-break policy among equal rates (lowest facility id by default).
 * :func:`validate` audits an arbitrary ``assignments.csv`` / ``yields.csv`` pair against an input
   directory and returns a list of human-readable violations (empty means the output is correct).
   It accepts any tie-break among equal-rate facilities by default.
@@ -17,7 +17,7 @@ Both take the CSV *text* as found on disk: ``float`` is never used.
 """
 
 import csv
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -155,8 +155,25 @@ def _feasible(data: Data, loan: Ln, remaining: dict[int, int]) -> list[Fac]:
     ]
 
 
-def solve(data: Data) -> tuple[Assignments, dict[int, Fraction]]:
-    """Greedy cheapest-first with lowest-id tie-break; returns assignments and exact sums."""
+def preference(data: Data, tie_break: str) -> Callable[[Fac], tuple[Fraction, int]]:
+    """Sort key (smallest is preferred): the rate, then the ``tie_break`` policy.
+
+    ``tie_break`` is ``lowest-id``, ``highest-id`` or ``file-order`` (row order of
+    ``facilities.csv``).
+    """
+    row = {f.id: index for index, f in enumerate(data.facilities)}
+    second: dict[str, Callable[[Fac], int]] = {
+        "lowest-id": lambda f: f.id,
+        "highest-id": lambda f: -f.id,
+        "file-order": lambda f: row[f.id],
+    }
+    order = second[tie_break]
+    return lambda f: (f.rate, order(f))
+
+
+def solve(data: Data, tie_break: str = "lowest-id") -> tuple[Assignments, dict[int, Fraction]]:
+    """Greedy cheapest-first under ``tie_break``; returns assignments and exact sums."""
+    key = preference(data, tie_break)
     remaining = {f.id: f.capacity for f in data.facilities}
     totals = {f.id: ZERO for f in data.facilities}
     assignments: Assignments = []
@@ -165,16 +182,16 @@ def solve(data: Data) -> tuple[Assignments, dict[int, Fraction]]:
         if not feasible:
             assignments.append((loan.id, None))
             continue
-        best = min(feasible, key=lambda f: (f.rate, f.id))
+        best = min(feasible, key=key)
         remaining[best.id] -= loan.amount
         totals[best.id] += loan_yield(loan, best.rate)
         assignments.append((loan.id, best.id))
     return assignments, totals
 
 
-def expected(input_dir: Path) -> tuple[Assignments, Yields]:
+def expected(input_dir: Path, tie_break: str = "lowest-id") -> tuple[Assignments, Yields]:
     """The assignments and per-facility rounded yields (sorted by id) for ``input_dir``."""
-    assignments, totals = solve(load(input_dir))
+    assignments, totals = solve(load(input_dir), tie_break)
     return assignments, sorted((fid, round_half_up(total)) for fid, total in totals.items())
 
 
@@ -185,9 +202,9 @@ def render(assignments: Assignments, yields: Yields) -> tuple[str, str]:
     return a, y
 
 
-def expected_text(input_dir: Path) -> tuple[str, str]:
+def expected_text(input_dir: Path, tie_break: str = "lowest-id") -> tuple[str, str]:
     """:func:`render` applied to :func:`expected`."""
-    return render(*expected(input_dir))
+    return render(*expected(input_dir, tie_break))
 
 
 def _read_pairs(path: Path, header: list[str]) -> Iterator[tuple[str, str]]:
@@ -207,17 +224,20 @@ def validate(
     assignments_path: Path,
     yields_path: Path,
     *,
-    lowest_id_tie_break: bool = False,
+    tie_break: str | None = None,
 ) -> list[str]:
     """Audit an output pair; return every violation found (empty list means valid).
 
     Checks: one row per loan in input order; capacity never exceeded; every funded loan satisfies
-    all covenants; each funded loan went to a cheapest feasible facility at its time (the lowest
-    id among those when ``lowest_id_tie_break`` is set); unfunded loans had no feasible facility;
+    all covenants; each funded loan went to a cheapest feasible facility at its time (the one
+    ``tie_break`` prefers among those, when it is given); unfunded loans had no feasible facility;
     yields list every facility once, sorted by id, and equal the exact per-facility sum rounded
     half away from zero.
     """
     data = load(input_dir)
+    key: Callable[[Fac], tuple[Fraction, int]] = (
+        (lambda f: (f.rate, 0)) if tie_break is None else preference(data, tie_break)
+    )
     problems: list[str] = []
     try:
         rows = list(_read_pairs(assignments_path, ["loan_id", "facility_id"]))
@@ -248,10 +268,8 @@ def validate(
             problems.append(f"loan {loan.id} exceeds remaining capacity of facility {chosen.id}")
         if not covenant_ok(chosen, loan, data.covenants):
             problems.append(f"loan {loan.id} violates a covenant of facility {chosen.id}")
-        if chosen in feasible:
-            key = (lambda f: (f.rate, f.id)) if lowest_id_tie_break else (lambda f: f.rate)
-            if key(chosen) != min(key(f) for f in feasible):
-                problems.append(f"loan {loan.id} did not go to the cheapest feasible facility")
+        if chosen in feasible and key(chosen) != min(map(key, feasible)):
+            problems.append(f"loan {loan.id} did not go to the cheapest feasible facility")
         remaining[chosen.id] -= loan.amount
         totals[chosen.id] += loan_yield(loan, chosen.rate)
 

@@ -69,13 +69,15 @@ class TestReadCovenants:
         path = write_csv(
             tmp_path / "c.csv",
             self.HEADER,
-            [(3, "0.09", 1, " mt "), ("", "", 2, "VT")],
+            [(3, "0.09", 1, " mt "), ("", "", 2, "VT"), (" ", "  ", 2, "VT"), ("", "0.1", 1, " ")],
         )
         assert read_covenants(path) == [
             CovenantRow(
                 bank_id=1, facility_id=3, max_default_likelihood=Decimal("0.09"), banned_state="MT"
             ),
             CovenantRow(bank_id=2, banned_state="VT"),
+            CovenantRow(bank_id=2, banned_state="VT"),
+            CovenantRow(bank_id=1, max_default_likelihood=Decimal("0.1")),
         ]
 
     def test_shuffled_columns(self, tmp_path: Path) -> None:

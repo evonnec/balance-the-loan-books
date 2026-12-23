@@ -36,6 +36,7 @@ from helpers import (
     make_facility,
     make_loan,
     read_text,
+    subprocess_env,
     write_csv,
     write_dataset,
 )
@@ -121,6 +122,7 @@ class TestAmounts:
             text=True,
             timeout=30,
             check=False,
+            env=subprocess_env(),
         )
         assert result.returncode == 1
         assert result.stderr.startswith("error: ")

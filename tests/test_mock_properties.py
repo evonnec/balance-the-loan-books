@@ -14,6 +14,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import checker
+from balance_the_loan_books.allocator import TieBreak
 from balance_the_loan_books.pipeline import run
 from datasets import STATES, Dataset, Row, datasets
 from helpers import read_text, write_dataset
@@ -25,7 +26,7 @@ type Outputs = tuple[str, str]
 file_backed = settings(max_examples=max(20, settings().max_examples // 4))
 
 
-def outputs(dataset: Dataset) -> Outputs:
+def outputs(dataset: Dataset, tie_break: TieBreak = TieBreak.LOWEST_ID) -> Outputs:
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw)
         input_dir = write_dataset(
@@ -35,14 +36,14 @@ def outputs(dataset: Dataset) -> Outputs:
             covenants=dataset.covenants,
             loans=dataset.loans,
         )
-        run(input_dir, root / "out")
+        run(input_dir, root / "out", tie_break=tie_break)
         return (
             read_text(root / "out" / "assignments.csv"),
             read_text(root / "out" / "yields.csv"),
         )
 
 
-def reference(dataset: Dataset) -> Outputs:
+def reference(dataset: Dataset, tie_break: TieBreak = TieBreak.LOWEST_ID) -> Outputs:
     with tempfile.TemporaryDirectory() as raw:
         input_dir = write_dataset(
             Path(raw),
@@ -51,18 +52,18 @@ def reference(dataset: Dataset) -> Outputs:
             covenants=dataset.covenants,
             loans=dataset.loans,
         )
-        return checker.expected_text(input_dir)
+        return checker.expected_text(input_dir, tie_break.value)
 
 
 @file_backed
-@given(datasets())
-def test_program_output_equals_independent_checker(dataset: Dataset) -> None:
-    assert outputs(dataset) == reference(dataset)
+@given(datasets(), st.sampled_from(TieBreak))
+def test_program_output_equals_independent_checker(dataset: Dataset, tie_break: TieBreak) -> None:
+    assert outputs(dataset, tie_break) == reference(dataset, tie_break)
 
 
 @file_backed
-@given(datasets())
-def test_program_output_passes_checker_audit(dataset: Dataset) -> None:
+@given(datasets(), st.sampled_from(TieBreak))
+def test_program_output_passes_checker_audit(dataset: Dataset, tie_break: TieBreak) -> None:
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw)
         input_dir = write_dataset(
@@ -72,12 +73,12 @@ def test_program_output_passes_checker_audit(dataset: Dataset) -> None:
             covenants=dataset.covenants,
             loans=dataset.loans,
         )
-        run(input_dir, root / "out")
+        run(input_dir, root / "out", tie_break=tie_break)
         problems = checker.validate(
             input_dir,
             root / "out" / "assignments.csv",
             root / "out" / "yields.csv",
-            lowest_id_tie_break=True,
+            tie_break=tie_break.value,
         )
     assert problems == []
 

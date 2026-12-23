@@ -12,10 +12,12 @@ row), so expected messages name ``line 2``.
 """
 
 import contextlib
+import csv
 import os
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -544,6 +546,32 @@ def test_header_found_is_escaped_and_truncated(
     assert len(err) < 500
 
 
+def _with_extra_columns(input_dir: Path, *names: bytes) -> None:
+    """Append columns called ``names`` to ``loans.csv``, holding ``1`` in every row."""
+    header, *rows = rows_of(input_dir, "loans.csv")
+    lines = [b",".join((header, *names)), *(row + b",1" * len(names) for row in rows if row)]
+    (input_dir / "loans.csv").write_bytes(b"\n".join(lines) + b"\n")
+
+
+@pytest.mark.parametrize("name", [b"note", b"a\tb"], ids=["plain", "control_character"])
+def test_repeated_ignored_column_is_rejected_with_its_name_escaped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: bytes
+) -> None:
+    input_dir = small_input(tmp_path)
+    _with_extra_columns(input_dir, name, name)
+    code, err = run_cli(input_dir, capsys)
+    assert code == 1
+    assert err.endswith(f"line 1: duplicate column: {name.decode()!r}\n")
+
+
+def test_header_names_are_case_sensitive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_dir = small_input(tmp_path)
+    _with_extra_columns(input_dir, b"Amount")  # another, ignored column: not a second "amount"
+    _assert_small_reference(input_dir, capsys)
+
+
 # --- #5: paired replacement and umask ---------------------------------------------------------
 
 
@@ -567,35 +595,71 @@ def test_yields_failure_leaves_both_previous_files_untouched(
     assert _tmp_files(output_dir) == []
 
 
-@defect(5, "a failure while writing yields.csv must not replace assignments.csv on its own")
-def test_yields_write_failure_leaves_both_previous_files_untouched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import csv
-
-    input_dir = small_input(tmp_path)
-    output_dir = input_dir.parent / "output"
-    assert main(["--input-dir", str(input_dir), "--output-dir", str(output_dir)]) == 0
-    before = {p.name: p.read_bytes() for p in output_dir.iterdir()}
-    replace_line(input_dir / "loans.csv", 2, b"0.15,100,7,0.01,MO")
+def _fail_on_yields_rows(monkeypatch: pytest.MonkeyPatch, fired: list[str]) -> None:
+    """Fail on the first data row of ``yields.csv``, however it is handed to ``csv.writer``."""
     real_writer = csv.writer
 
     class FailsOnYields:
         def __init__(self, inner: Any) -> None:
             self._inner = inner
-            self._yields = False
+            self._header: list[Any] | None = None
 
         def writerow(self, row: Any) -> object:
-            self._yields = self._yields or row[0] == "facility_id"
-            return self._inner.writerow(row)
-
-        def writerows(self, rows: Any) -> object:
-            if self._yields:
+            cells = list(row)
+            if self._header is None:
+                self._header = cells
+            elif self._header[0] == "facility_id":
+                fired.append("yields row")
                 raise OSError("injected: disk full")
-            return self._inner.writerows(rows)
+            return self._inner.writerow(cells)
+
+        def writerows(self, rows: Any) -> None:
+            for row in rows:
+                self.writerow(row)
 
     monkeypatch.setattr(csv, "writer", lambda *a, **k: FailsOnYields(real_writer(*a, **k)))
+
+
+def _fail_first_replace(monkeypatch: pytest.MonkeyPatch, fired: list[str]) -> None:
+    """Fail the first rename; ``Path.replace`` and ``Path.rename`` go through these too."""
+    for name in ("replace", "rename"):
+        real = getattr(os, name)
+
+        def fail_once(*args: Any, _real: Any = real, **kwargs: Any) -> None:
+            if not fired:
+                fired.append("replace")
+                raise OSError("injected: replace failed")
+            _real(*args, **kwargs)
+
+        monkeypatch.setattr(os, name, fail_once)
+
+
+@pytest.mark.parametrize(
+    "inject",
+    [
+        pytest.param(
+            _fail_on_yields_rows,
+            id="writing_yields",
+            marks=defect(5, "a failure writing yields.csv must not replace assignments.csv"),
+        ),
+        # Passes today (nothing has been replaced yet): a regression guard for the fix.
+        pytest.param(_fail_first_replace, id="first_replace"),
+    ],
+)
+def test_yields_write_failure_leaves_both_previous_files_untouched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inject: Callable[[pytest.MonkeyPatch, list[str]], None],
+) -> None:
+    input_dir = small_input(tmp_path)
+    output_dir = input_dir.parent / "output"
+    assert main(["--input-dir", str(input_dir), "--output-dir", str(output_dir)]) == 0
+    before = {p.name: p.read_bytes() for p in output_dir.iterdir()}
+    replace_line(input_dir / "loans.csv", 2, b"0.15,100,7,0.01,MO")
+    fired: list[str] = []
+    inject(monkeypatch, fired)
     assert main(["--input-dir", str(input_dir), "--output-dir", str(output_dir)]) == 1
+    assert fired, "the injected failure was never reached"
     assert {p.name: p.read_bytes() for p in output_dir.iterdir()} == before
     assert _tmp_files(output_dir) == []
 
