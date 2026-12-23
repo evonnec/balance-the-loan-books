@@ -2,7 +2,7 @@ name: CI
 
 # Job graph:
 #   lint, format, typecheck, test (parallel) -> build (wheel + sdist, smoke-tested, uploaded as "dist")
-# The macOS tests are in macos-tests.yml, and neither this workflow nor a release waits for them.
+# macOS is not tested here or in a release. macos-tests.yml does that, and runs only by hand.
 # Releases and PyPI publishing live only in release.yml, which calls this workflow to gate a tag.
 # uv: the version range is set by `required-version` in pyproject.toml, which setup-uv reads.
 #
@@ -109,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is tested in macos-tests.yml, so that nothing here waits for a scarce macOS runner.
+        # No macOS: its runners are scarce. Run macos-tests.yml by hand to test it.
         os: [ubuntu-latest, windows-latest]
     defaults:
       run:

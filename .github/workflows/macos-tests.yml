@@ -1,12 +1,10 @@
-name: macOS tests
+name: macOS tests (optional)
 
-# Separate from ci.yml because GitHub often has no macOS runner free: the job then waits and is
-# cancelled without running a test. Here that holds up neither CI's wheel build nor a release.
-# To test a branch on macOS before merging it, run this workflow on it by hand.
+# Runs only by hand (Actions tab, on any branch), and nothing waits for it. GitHub often has no
+# macOS runner free: the job then waits and is cancelled without running a test, which would
+# leave a failed check on a commit whose CI passed.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

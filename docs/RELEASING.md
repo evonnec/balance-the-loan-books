@@ -38,9 +38,9 @@ are marked as pre-releases on GitHub.
 
    For a pre-release: `uv version 1.0.0rc1`.
 2. Merge that PR first, and make sure CI is green on `main`. Never tag an unmerged commit.
-   Look at the "macOS tests" run for that commit too: a release does not wait for it. If it
-   was cancelled because GitHub had no macOS runner free, re-run it or release without it. If
-   a test failed, fix that first.
+   CI does not test on macOS. To do so, run the "macOS tests (optional)" workflow on `main`
+   by hand. It can be cancelled because GitHub has no macOS runner free; a release does not
+   need it. If a test failed, fix that first.
 3. Pull `main` and confirm the version:
 
    ```sh
@@ -65,7 +65,7 @@ existing tag. Leave the branch set to `main`; a manual run from any other branch
 1. `check-tag` fails unless the tag is `vMAJOR.MINOR.PATCH[aN|bN|rcN]`, equals `v` +
    `uv version --short`, and points at a commit on `main`.
 2. `verify` runs `ci.yml` on that commit: lint, format, type check, tests on Linux and
-   Windows, and the wheel smoke test. The macOS tests (`macos-tests.yml`) are not part of it.
+   Windows, and the wheel smoke test. macOS is not tested.
 3. `build` runs `uv build` (sdist and wheel), smoke-tests the wheel with
    `.github/scripts/check-wheel.sh` and uploads `dist/` as a workflow artifact.
 4. `github-release` fails if the tag has moved since step 1. Otherwise it creates a GitHub
