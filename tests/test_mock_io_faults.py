@@ -227,12 +227,12 @@ def test_mkdir_permission_error_is_reported_not_raised(
     assert "mkdir denied" in capsys.readouterr().err
 
 
-def test_mkstemp_failure_is_reported_and_creates_nothing(
+def test_temp_file_creation_failure_is_reported_and_creates_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     input_dir = write_dataset(tmp_path / "ds", loans=LOANS_A)
     out = tmp_path / "out"
-    with mock.patch("tempfile.mkstemp", side_effect=OSError(errno.EMFILE, "too many open files")):
+    with mock.patch("os.open", side_effect=OSError(errno.EMFILE, "too many open files")):
         assert main(["--input-dir", str(input_dir), "--output-dir", str(out)]) == 1
     assert "too many open files" in capsys.readouterr().err
     assert list(out.iterdir()) == []

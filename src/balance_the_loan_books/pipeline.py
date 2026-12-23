@@ -12,8 +12,7 @@ from balance_the_loan_books.io import (
     read_banks,
     read_covenants,
     read_facilities,
-    write_assignments,
-    write_yields,
+    write_outputs,
 )
 from balance_the_loan_books.models import CovenantRow, Facility, FacilityId, LoanId
 
@@ -53,7 +52,8 @@ def run(
     """Read ``input_dir/*.csv`` and write ``output_dir/assignments.csv`` and ``yields.csv``.
 
     Loans are read lazily and each assignment is written as soon as it is decided; yields are
-    written once the stream ends. Both files are replaced atomically. ``tie_break`` and ``builders``
+    computed once the stream ends. Neither previous file is replaced until both new ones are
+    complete (see :func:`~balance_the_loan_books.io.write_outputs`). ``tie_break`` and ``builders``
     are passed to :class:`~balance_the_loan_books.allocator.Allocator`.
     """
     banks = read_banks(input_dir / "banks.csv")
@@ -78,6 +78,10 @@ def run(
             funded += facility_id is not None
             yield loan.id, facility_id
 
-    write_assignments(output_dir / "assignments.csv", decisions())
-    write_yields(output_dir / "yields.csv", allocator.yields())
+    write_outputs(
+        output_dir / "assignments.csv",
+        decisions(),
+        output_dir / "yields.csv",
+        allocator.yields,
+    )
     return RunSummary(loans=loans, funded=funded, facilities=len(facilities))
