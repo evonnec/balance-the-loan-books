@@ -205,8 +205,10 @@ destination. Only when both are complete and `fsync`ed are they renamed over the
   a full disk, or a directory in the place of either output) leaves both previous files untouched.
 - Each file is replaced atomically, so it is wholly old or wholly new.
 - The pair is not atomic. If the second rename fails, or the process is killed between the two,
-  the new `assignments.csv` sits next to the old `yields.csv`. Rerun to get a matching pair.
-- Temp files are removed on failure, but a killed process can leave them behind.
+  the new `assignments.csv` sits next to the old `yields.csv`. Fix the
+  cause and rerun to get a matching pair.
+- Temp files are removed on failure. A process that is killed or interrupted at the wrong moment, or
+  whose output directory becomes unwritable, can leave them behind; they are safe to delete.
 - The directory itself is not `fsync`ed, so a power loss just after a run can undo a rename.
 
 New output files get mode `0o666` less the umask; the mode of a replaced file is not carried over.

@@ -204,11 +204,13 @@ def test_both_files_are_synced_and_closed_before_the_first_rename(
 ) -> None:
     events: list[str] = []
     descriptors: list[int] = []
+    synced_sizes: list[int] = []
     real_fsync, real_replace = os.fsync, Path.replace
 
     def fsync(fd: int) -> None:
         events.append("fsync")
         descriptors.append(fd)
+        synced_sizes.append(os.fstat(fd).st_size)
         real_fsync(fd)
 
     def replace(self: Path, target: Path) -> Path:
@@ -222,6 +224,11 @@ def test_both_files_are_synced_and_closed_before_the_first_rename(
     monkeypatch.setattr(Path, "replace", replace)
     assert _run(_input(tmp_path / "ds", 3), tmp_path / "out") == 0
     assert events == ["fsync", "fsync", "rename assignments.csv", "rename yields.csv"]
+    # Everything had left Python's buffer before the sync, so there was something to sync.
+    final_sizes = [
+        (tmp_path / "out" / name).stat().st_size for name in ("assignments.csv", "yields.csv")
+    ]
+    assert synced_sizes == final_sizes
 
 
 def test_temp_files_left_by_a_killed_run_are_neither_used_nor_removed(tmp_path: Path) -> None:
