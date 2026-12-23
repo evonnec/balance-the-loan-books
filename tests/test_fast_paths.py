@@ -6,7 +6,7 @@ they are checked at the edges of those shortcuts.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
@@ -228,9 +228,16 @@ def test_the_lowest_of_several_maxima_applies() -> None:
     assert allocator.assign(make_loan(default_likelihood="0.05")) == 1
 
 
+class SpecialDecimal(Decimal):
+    """A subclass, which is as valid a likelihood as a plain ``Decimal``."""
+
+
+@pytest.mark.parametrize("kind", [Decimal, SpecialDecimal])
 @pytest.mark.parametrize("text", ["NaN", "sNaN"])
-def test_a_nan_likelihood_built_in_code_is_compared_as_before(text: str) -> None:
-    loan = make_loan(default_likelihood=text, state="VT")
+def test_a_nan_likelihood_built_in_code_is_compared_as_before(
+    text: str, kind: type[Decimal]
+) -> None:
+    loan = replace(make_loan(state="VT"), default_likelihood=kind(text))
     assert Allocator([make_facility()], []).assign(make_loan(amount=1)) == 1
     # The maximum comes first, so comparing with it signals before the ban is looked at.
     covenants = {1: [MaxDefaultLikelihood(Decimal("0.05")), BannedState("VT")]}
@@ -242,10 +249,11 @@ def test_a_nan_likelihood_built_in_code_is_compared_as_before(text: str) -> None
 
 
 def test_a_nan_maximum_built_in_code_is_still_compared() -> None:
-    covenants = {1: [MaxDefaultLikelihood(Decimal("NaN"))]}
+    # It comes first, so comparing with it signals before the ban is looked at.
+    covenants = {1: [MaxDefaultLikelihood(Decimal("NaN")), BannedState("VT")]}
     allocator = Allocator.from_covenants([make_facility()], covenants)
     with pytest.raises(InvalidOperation):
-        allocator.assign(make_loan())
+        allocator.assign(make_loan(state="VT"))
 
 
 @pytest.mark.parametrize(
@@ -288,6 +296,7 @@ def test_a_zero_capacity_is_accepted(tmp_path: Path) -> None:
     "text",
     [
         "0." + "0" * MAX_DECIMAL_PLACES + "1",
+        "." + "0" * MAX_DECIMAL_PLACES + "1",
         "1e-31",
         "1E-31",
     ],

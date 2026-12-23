@@ -221,7 +221,7 @@ class Allocator:
         """
         likelihood = loan.default_likelihood
         # Ordering a NaN signals, so which comparisons are made matters: take the plain path.
-        if type(likelihood) is Decimal and likelihood.is_nan():
+        if isinstance(likelihood, Decimal) and likelihood.is_nan():
             return next((s for s in self._open if s.accepts(loan)), None)
         amount = loan.amount
         origin = loan.state
