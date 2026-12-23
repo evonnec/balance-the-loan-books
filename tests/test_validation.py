@@ -274,7 +274,9 @@ class TestReferences:
             read_banks(path)
 
     def test_covenant_without_restriction_names_the_row(self, tmp_path: Path) -> None:
-        with pytest.raises(InputError, match=r"covenants\.csv, line 2: covenant has neither"):
+        with pytest.raises(
+            InputError, match=r"covenants\.csv, line 2: covenant row has no restriction"
+        ):
             read_covenants(covenants_file(tmp_path, state="  "))
 
     def test_facility_of_another_bank_names_the_row(self, tmp_path: Path) -> None:

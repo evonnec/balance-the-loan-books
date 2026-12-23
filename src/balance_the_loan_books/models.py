@@ -4,6 +4,7 @@ Rates and likelihoods are :class:`decimal.Decimal` values parsed from the CSV te
 binary floating-point error enters the money math. Amounts are whole cents held as ``int``.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -46,9 +47,17 @@ class CovenantRow:
     ``facility_id`` ``None`` means the row applies to every facility of ``bank_id``. A row may
     carry several restrictions (for example both a maximum default likelihood and a banned
     state); each one becomes its own covenant.
+
+    ``extra`` holds the raw text of any other column, by header name, for custom builders; it is
+    read-only, and blank cells are left out.
     """
 
     bank_id: BankId
     facility_id: FacilityId | None = None
     max_default_likelihood: Decimal | None = None
     banned_state: str | None = None
+    extra: Mapping[str, str] = frozendict()
+
+    def __post_init__(self) -> None:
+        # A private read-only copy: the row stays immutable and hashable.
+        object.__setattr__(self, "extra", frozendict(self.extra))

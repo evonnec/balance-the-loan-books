@@ -2,8 +2,9 @@
 
 To add a new kind of covenant, subclass :class:`Covenant`, write a builder function that turns a
 :class:`~balance_the_loan_books.models.CovenantRow` into an instance (or ``None`` when the row
-does not use that kind), and pass it with the defaults as ``builders=(*DEFAULT_BUILDERS, builder)``
-to :class:`~balance_the_loan_books.allocator.Allocator` or
+does not use that kind), wrap it in a :class:`ColumnBuilder` naming the CSV columns it reads, and
+pass it with the defaults as ``builders=(*DEFAULT_BUILDERS, builder)`` to
+:class:`~balance_the_loan_books.allocator.Allocator` or
 :func:`~balance_the_loan_books.pipeline.run`. There is no global registry to mutate.
 """
 
@@ -52,6 +53,21 @@ class BannedState(Covenant):
 type CovenantBuilder = Callable[[CovenantRow], Covenant | None]
 
 
+@dataclass(frozen=True, slots=True)
+class ColumnBuilder:
+    """A builder together with the ``covenants.csv`` columns it reads.
+
+    The reader rejects a column that no builder declares, so that a misspelt header cannot
+    silently drop restrictions. ``build`` raises :class:`ValueError` to reject a cell.
+    """
+
+    columns: tuple[str, ...]
+    build: CovenantBuilder
+
+    def __call__(self, row: CovenantRow) -> Covenant | None:
+        return self.build(row)
+
+
 def _max_default_likelihood(row: CovenantRow) -> Covenant | None:
     if row.max_default_likelihood is None:
         return None
@@ -64,7 +80,10 @@ def _banned_state(row: CovenantRow) -> Covenant | None:
     return BannedState(row.banned_state)
 
 
-DEFAULT_BUILDERS: tuple[CovenantBuilder, ...] = (_max_default_likelihood, _banned_state)
+DEFAULT_BUILDERS: tuple[CovenantBuilder, ...] = (
+    ColumnBuilder(("max_default_likelihood",), _max_default_likelihood),
+    ColumnBuilder(("banned_state",), _banned_state),
+)
 """The built-in builders, consulted for every covenant row unless others are injected."""
 
 COVENANT_BUILDERS = DEFAULT_BUILDERS

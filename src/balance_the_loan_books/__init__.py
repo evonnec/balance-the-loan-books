@@ -11,6 +11,7 @@ from balance_the_loan_books.allocator import Allocator, TieBreak
 from balance_the_loan_books.covenants import (
     DEFAULT_BUILDERS,
     BannedState,
+    ColumnBuilder,
     Covenant,
     CovenantBuilder,
     MaxDefaultLikelihood,
@@ -27,6 +28,7 @@ __all__ = [
     "Allocator",
     "Bank",
     "BannedState",
+    "ColumnBuilder",
     "Covenant",
     "CovenantBuilder",
     "CovenantRow",
