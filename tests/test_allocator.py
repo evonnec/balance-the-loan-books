@@ -140,3 +140,13 @@ def test_streaming_assignment_unaffected_by_later_loans() -> None:
     full = decisions(loans)
     for k in range(len(loans) + 1):
         assert decisions(loans[:k]) == full[:k]
+
+
+def test_yields_are_accumulated_exactly_not_through_float() -> None:
+    # 0.7 and -0.2 cents: exactly 0.5, which rounds to 1. In binary floating point the sum is
+    # 0.49999999999999994, which rounds to 0.
+    allocator = Allocator([make_facility(interest_rate="0.2")], [])
+    for loan_id, rate in ((1, "0.9"), (2, "0")):
+        loan = make_loan(id=loan_id, amount=1, interest_rate=rate, default_likelihood="0")
+        assert allocator.assign(loan) == 1
+    assert allocator.yields() == [(1, 1)]

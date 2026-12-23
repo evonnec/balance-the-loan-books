@@ -308,5 +308,5 @@ def test_input_error_mid_stream_keeps_previous_outputs(
     assert _snapshot(output_dir) == before
 
 
-def test_input_error_type_is_what_the_cli_maps_to_exit_1() -> None:
+def test_input_error_is_a_value_error() -> None:
     assert issubclass(InputError, ValueError)

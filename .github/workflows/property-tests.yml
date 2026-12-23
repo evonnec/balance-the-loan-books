@@ -1,0 +1,39 @@
+name: Property tests
+
+# CI runs the property tests with derandomized, repeatable examples. This runs them weekly with
+# the "dev" Hypothesis profile (more examples, a new random draw each time). A failure prints the
+# falsifying example.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  property-tests:
+    name: Property tests (dev profile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HYPOTHESIS_PROFILE: dev
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          enable-cache: auto
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+      - name: Install dependencies
+        run: uv sync --locked
+      # Hypothesis marks its tests "hypothesis". Coverage is off: this is a subset of the suite,
+      # so the 100% gate (checked in ci.yml) would fail it.
+      - name: Run property tests
+        run: uv run pytest -m hypothesis --no-cov --hypothesis-show-statistics
